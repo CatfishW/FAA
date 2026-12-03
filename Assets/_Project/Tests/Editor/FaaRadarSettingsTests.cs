@@ -54,6 +54,7 @@ namespace FAA.Customization.Tests
 
         [TestCase(false, 0)]
         [TestCase(false, 1)]
+        [TestCase(false, 2)]
         [TestCase(true, 0)]
         [TestCase(true, 1)]
         [TestCase(true, 2)]
@@ -173,6 +174,7 @@ namespace FAA.Customization.Tests
 
         [TestCase(false, 0)]
         [TestCase(false, 1)]
+        [TestCase(false, 2)]
         [TestCase(true, 0)]
         [TestCase(true, 1)]
         [TestCase(true, 2)]
@@ -199,6 +201,34 @@ namespace FAA.Customization.Tests
                 Color32 expected = (Color32)palette.GetMethod("ForLevel").Invoke(null, new object[] { level });
                 Assert.That((Color32)swatch.color, Is.EqualTo(expected));
             }
+        }
+
+        [Test]
+        public void WeatherScenePage_SwitchesTheConformalWeatherAndCanFollowTheDisplayAgain()
+        {
+            var toggle = Type.GetType("FAA.Customization.FaaWeatherConformalToggle, Assembly-CSharp", true);
+            var reset = toggle.GetMethod("ResetForNewSession", BindingFlags.Static | BindingFlags.NonPublic);
+            reset.Invoke(null, null);
+            try
+            {
+                Build(false, 2);
+                var button = _strip.GetComponentsInChildren<Button>(true).First(b => b.name == "WX3DToggle");
+                var follow = _strip.GetComponentsInChildren<Button>(true).First(b => b.name == "WX3DFollow");
+                // The switch's default is the weather panel's DISPLAY state; flip it from whatever that is.
+                bool before = (bool)toggle.GetProperty("IsOn").GetValue(null);
+                Assert.That(button.GetComponentInChildren<TMP_Text>().text, Is.EqualTo(before ? "Turn 3D off" : "Turn 3D on"));
+                button.onClick.Invoke();
+                Assert.That(toggle.GetProperty("IsOn").GetValue(null), Is.EqualTo(!before));
+                Assert.That(button.GetComponentInChildren<TMP_Text>().text, Is.EqualTo(!before ? "Turn 3D off" : "Turn 3D on"));
+                Assert.That(follow.GetComponentInChildren<TMP_Text>().text, Is.EqualTo("Follow display"));
+                follow.onClick.Invoke();
+                Assert.That(toggle.GetProperty("HasExplicitState").GetValue(null), Is.False);
+                Assert.That(toggle.GetProperty("IsOn").GetValue(null), Is.EqualTo(before));
+                Assert.That(follow.GetComponentInChildren<TMP_Text>().text, Is.EqualTo("Following display"));
+                var info = _strip.Find("Readable Settings/WX3DCellSource/Info Value").GetComponent<TMP_Text>();
+                Assert.That(info.text, Does.Contain("SIM WX").And.Contain("illustrative"), "The cell source is never presented as measured.");
+            }
+            finally { reset.Invoke(null, null); }
         }
 
         [Test]

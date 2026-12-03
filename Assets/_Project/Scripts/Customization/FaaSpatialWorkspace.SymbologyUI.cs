@@ -11,6 +11,8 @@ namespace FAA.Customization
         // Two-segment selectors: each option is its own button and the active one is filled, so the control never shows a
         // state as its label (AC 25-11B / HF-STD-001B unambiguous control state). Left segments keep the original names.
         private Button attitudeInsetButton,attitudeSceneButton,motionSmoothButton,motionDirectButton,paletteReferenceButton,palettePilotButton;
+        // Conformal weather (both styles): the same switch as the weather radar's Scene settings (FaaWeatherConformalToggle).
+        private Button weather3DOnButton,weather3DOffButton;
         private TMP_Text classicOptionsHeading,classicOnlyNote;
         private int symbologyStateKey=-1;
         /// <summary>Heading of the Classic option rows: names them as Classic-only while Digital is the active style.</summary>
@@ -34,6 +36,9 @@ namespace FAA.Customization
                 "Symbology Palette Pilot","PILOT",()=>SetPilotSymbologyColor(true),out paletteReferenceButton,out palettePilotButton);
             // Shown only while Digital is active: why the rows above are disabled. (The size note lives on INSTRUMENTS.)
             classicOnlyNote=Text("Classic Only Note",symbologyPage,"Choose CLASSIC ANALOG to change these options.",320,328,592,24,16);classicOnlyNote.color=Muted;
+            // Below the Classic block (both styles). Until set here or on the radar, it follows the weather radar's DISPLAY selector.
+            SegmentRow("SCENE WX",380,"Scene Weather 3D On","3D WEATHER ON",()=>{FaaWeatherConformalToggle.Set(true);RefreshSymbologyControls();},
+                "Scene Weather 3D Off","3D WEATHER OFF",()=>{FaaWeatherConformalToggle.Set(false);RefreshSymbologyControls();},out weather3DOnButton,out weather3DOffButton);
             symbologyPage.gameObject.SetActive(false);symbologyStateKey=-1;RefreshSymbologyControls();
         }
         private void SegmentRow(string label,float y,string leftName,string leftCaption,UnityEngine.Events.UnityAction left,
@@ -56,7 +61,8 @@ namespace FAA.Customization
         {
             if(symbologyPage==null)return;
             bool classic=CurrentSymbology==FaaSymbologyVersion.ClassicAnalog;
-            int key=(classic?1:0)|(ClassicInstrumentAttitude?2:0)|(ReducedSymbologyMotion?4:0)|(UsePilotSymbologyColor?8:0);
+            bool weather3D=FaaWeatherConformalToggle.IsOn;
+            int key=(classic?1:0)|(ClassicInstrumentAttitude?2:0)|(ReducedSymbologyMotion?4:0)|(UsePilotSymbologyColor?8:0)|(weather3D?16:0);
             if(key==symbologyStateKey)return; // State is shown by fill only; nothing to do at rest.
             symbologyStateKey=key;
             SetSelected(digitalVersionButton,!classic);SetSelected(classicVersionButton,classic);
@@ -67,6 +73,7 @@ namespace FAA.Customization
             SetClassicSegment(paletteReferenceButton,enabled,!UsePilotSymbologyColor);SetClassicSegment(palettePilotButton,enabled,UsePilotSymbologyColor);
             SetText(classicOptionsHeading,ClassicOptionsHeading(enabled)); // informational, not a caution: stays muted
             SetActive(classicOnlyNote,!enabled);
+            SetSelected(weather3DOnButton,weather3D);SetSelected(weather3DOffButton,!weather3D);
         }
     }
 }

@@ -1590,9 +1590,16 @@ namespace FAA.XPlaneIntegration.Runtime
         {
             var data = new AviationFlightData();
 
-            data.pitch = Mathf.Clamp(Get(aircraft, "sim/flightmodel/position/theta"), -90f, 90f);
-            data.roll = XPlaneDataRefMapper.NormalizeAngle(Get(aircraft, "sim/flightmodel/position/phi"));
-            data.heading = XPlaneDataRefMapper.NormalizeHeading(Get(aircraft, "sim/flightmodel/position/psi"));
+            // psi/theta/phi are X-Plane attitudes in its local OpenGL frame, whose axes are tangent at the scenery origin, not at
+            // the aircraft (about 0.2-0.3 deg apart some 25 km away). Traffic (lat/lon bearing, elevation difference), the true
+            // track (hpath) and the heading tape are geodetic, so the camera must use the geodetic attitude true_theta/phi/psi;
+            // fall back to the OpenGL-frame angles only when the true ones are missing.
+            data.pitch = Mathf.Clamp(GetAny(aircraft, Get(aircraft, "sim/flightmodel/position/theta"),
+                "sim/flightmodel/position/true_theta"), -90f, 90f);
+            data.roll = XPlaneDataRefMapper.NormalizeAngle(GetAny(aircraft, Get(aircraft, "sim/flightmodel/position/phi"),
+                "sim/flightmodel/position/true_phi"));
+            data.heading = XPlaneDataRefMapper.NormalizeHeading(GetAny(aircraft, Get(aircraft, "sim/flightmodel/position/psi"),
+                "sim/flightmodel/position/true_psi"));
             // mag_psi is magnetic heading, not ground track. Never turn a missing
             // drift measurement into a plausible forward-flight/hover indication.
             bool hasTrack = TryGetFinite(aircraft, "sim/flightmodel/position/hpath", out float trueTrack);
@@ -2319,11 +2326,12 @@ namespace FAA.XPlaneIntegration.Runtime
 
         private StreamWeatherMetrics ReadStreamWeatherMetrics()
         {
-            float precipitation = GetNormalizedWeatherValue(
-                "sim/weather/aircraft/precipitation_on_aircraft_ratio",
-                "sim/weather/precipitation_on_aircraft_ratio",
-                "sim/weather/region/rain_percent",
-                "sim/weather/rain_percent");
+            // A weather radar looks ahead: the rain falling on the aircraft (0 whenever the aircraft is outside a shower, e.g.
+            // below a raining layer) must not blank the picture of a raining region, so take the larger of the aircraft and
+            // regional values (as XPlaneWeatherInfoStrip does).
+            float precipitation = Mathf.Max(
+                GetNormalizedWeatherValue("sim/weather/aircraft/precipitation_on_aircraft_ratio", "sim/weather/precipitation_on_aircraft_ratio"),
+                GetNormalizedWeatherValue("sim/weather/region/rain_percent", "sim/weather/rain_percent"));
             float cloudCoverage = Mathf.Max(GetCloudCoverage(0), GetCloudCoverage(1), GetCloudCoverage(2));
             float turbulence = GetMaxWeatherValue("sim/weather/region/turbulence", 13);
             float visibilityMeters = GetAny(_snapshot.Weather, 0f,

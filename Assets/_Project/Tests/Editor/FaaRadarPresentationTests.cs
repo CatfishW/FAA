@@ -290,7 +290,7 @@ namespace FAA.Customization.Tests
 
         [TestCase(true, false, true, true, true, true, false, "TRAINING WX")]
         [TestCase(true, false, true, true, true, false, true, "TRAINING WX · STALE")]
-        [TestCase(true, false, false, true, true, true, false, "X-PLANE WX · LIVE")]
+        [TestCase(true, false, false, true, true, true, false, "SIM WX · LIVE")]
         [TestCase(false, true, false, false, true, false, true, "FALLBACK DATA · STALE")]
         [TestCase(false, true, false, false, true, true, true, "FALLBACK DATA")]
         [TestCase(true, true, false, true, true, true, true, "FALLBACK DATA")]

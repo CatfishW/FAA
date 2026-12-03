@@ -69,6 +69,8 @@ namespace IndicatorSystem.Display
             float pixelScale = IndicatorSystem.Controller.IndicatorSystemController.PixelsPerReferenceUnit(canvas, canvas != null ? canvas.worldCamera : null) *
                 (settings != null ? settings.globalScale : 1f);
             _plate.anchoredPosition = new Vector2(leftLabel ? -plateOffset : plateOffset, ReadoutVerticalOffset(data, pixelScale));
+            bool showReadout = !(data.HideReadout && !offscreen);
+            if (_plate.gameObject.activeSelf != showReadout) _plate.gameObject.SetActive(showReadout);
             Color tint = weather ? new Color(.64f, .84f, 1f) : data.Color;
             int detail = 0;
             _aircraft.gameObject.SetActive(traffic);
@@ -202,6 +204,13 @@ namespace IndicatorSystem.Display
             scale = SafePixelScale(scale);
             bool left = LabelOnLeft(data);
             float half = SymbolHalfExtent(data, settings);
+            if (data.HideReadout && data.Visibility == IndicatorVisibility.OnScreen)
+            {
+                // Glyph only: the data tag is not drawn.
+                float extent = (half + 6f) * scale;
+                return Rect.MinMaxRect(data.ScreenPosition.x - extent, data.ScreenPosition.y - extent,
+                    data.ScreenPosition.x + extent, data.ScreenPosition.y + extent);
+            }
             float side = Mathf.Max(30f, half + 8f) + PlateWidth + 6f;
             float other = half + 6f;
             float plateY = data.ScreenPosition.y + ReadoutVerticalOffset(data, scale) * scale;

@@ -43,6 +43,12 @@ namespace IndicatorSystem.Integration
 
         [Tooltip("Use X-Plane ownship heading plus target bearing/range for screen cues. Keeps edge indicators aligned with the traffic radar.")]
         [SerializeField] private bool useRadarRelativeScreenProjection = true;
+
+        [Tooltip("Between traffic samples, project each cue forward with the target's velocity (at most 0.2 s past its sample) and ease corrections. Withdrawal of stale or lost targets is unchanged.")]
+        [SerializeField] private bool extrapolateBetweenSamples = true;
+
+        [Tooltip("Desktop cockpit view: show traffic as seen from the simulator pilot's eye (sim/graphics/view/pilots_head_x/y/z), not from the aircraft reference point. Tracked XR heads and other views are unchanged.")]
+        [SerializeField] private bool correctForPilotEye = true;
         
         [Header("Debug")]
         [SerializeField] private bool verboseLogging = false;
@@ -56,6 +62,18 @@ namespace IndicatorSystem.Integration
         private float _ownHeadingDegrees;
         private float _nextRefresh;
         private FAA.XPlaneIntegration.Runtime.XPlane12ApiHudBridge _feed;
+        private readonly TrafficCueExtrapolator _extrapolator = new TrafficCueExtrapolator();
+        private readonly List<string> _observedIds = new List<string>();
+        private OwnShipPosition _ownSample;
+        private double _ownSampleTime = double.NegativeInfinity;
+        private bool _hasOwnSample;
+        private const float KnotsToMetersPerSecond = 0.514444f, FeetPerMinuteToMetersPerSecond = 0.00508f;
+        public bool ExtrapolateBetweenSamples { get => extrapolateBetweenSamples; set { extrapolateBetweenSamples = value; if (!value) _extrapolator.Clear(); } }
+        public TrafficCueExtrapolator Extrapolator => _extrapolator;
+        public bool CorrectForPilotEye { get => correctForPilotEye; set => correctForPilotEye = value; }
+        /// <summary>Pilot-eye offset from the aircraft reference point (Unity world axes, metres) applied at the last refresh; zero when not applied.</summary>
+        public Vector3 AppliedPilotEyeOffset { get; private set; }
+        private const string PilotHeadX = "sim/graphics/view/pilots_head_x", PilotHeadY = "sim/graphics/view/pilots_head_y", PilotHeadZ = "sim/graphics/view/pilots_head_z";
         public string SourceStatus { get; private set; } = "WAITING FOR DATA";
         public int TargetCount => _convertedTargets.Count;
         
@@ -170,6 +188,7 @@ namespace IndicatorSystem.Integration
                 trafficRadarController.OnTargetsUpdated.RemoveListener(OnTrafficTargetsUpdated);
             _isConnected = false;
             _convertedTargets.Clear();
+            _extrapolator.Clear();
             indicatorController?.SetTargetsForType(IndicatorType.Traffic, _convertedTargets);
             SourceStatus = "DISCONNECTED";
             
@@ -189,6 +208,7 @@ namespace IndicatorSystem.Integration
             if (trafficRadarController == null || !trafficRadarController.isActiveAndEnabled || (_feed != null && !_feed.IsFeedHealthy))
             {
                 _convertedTargets.Clear();
+                _extrapolator.Clear();
                 indicatorController.SetTargetsForType(IndicatorType.Traffic, _convertedTargets);
                 SourceStatus = "WAITING FOR DATA";
                 return;
@@ -213,14 +233,49 @@ namespace IndicatorSystem.Integration
             
             // Convert targets
             _convertedTargets.Clear();
+            _observedIds.Clear();
             int staleTargets = 0;
+            double now = Time.realtimeSinceStartupAsDouble;
+            bool extrapolate = extrapolateBetweenSamples && useRadarRelativeScreenProjection;
+            Vector3? ownVelocity = null;
+            if (extrapolate)
+            {
+                // The relative sample pairs each target report with this ownship reference; note when the reference changed.
+                var reference = trafficRadarController.TargetReferencePosition;
+                if (!_hasOwnSample || reference.Latitude != _ownSample.Latitude || reference.Longitude != _ownSample.Longitude ||
+                    reference.AltitudeMeters != _ownSample.AltitudeMeters)
+                { _ownSample = reference; _ownSampleTime = now; _hasOwnSample = true; }
+                ownVelocity = OwnVelocity();
+                var settings = indicatorController.Settings;
+                _extrapolator.EaseSeconds = settings == null || !settings.smoothMovement ? 0f : 1f / Mathf.Max(1f, settings.smoothSpeed);
+            }
+            // Range and bearing are from the aircraft reference point; the desktop cockpit camera stands for the pilot's eye.
+            Vector3 eye = Vector3.zero;
+            bool fromEye = useRadarRelativeScreenProjection && correctForPilotEye && DesktopCockpitView() && TryPilotEyeOffset(out eye);
+            AppliedPilotEyeOffset = fromEye ? eye : Vector3.zero;
             foreach (var target in targets)
             {
                 // A healthy transport does not make an old individual track current.
                 if (target.TimeSinceUpdate <= 10f)
-                    _convertedTargets.Add(ConvertToIndicatorTarget(target));
+                {
+                    var converted = ConvertToIndicatorTarget(target);
+                    if (fromEye) { converted.worldOffset -= eye; converted.worldPosition -= eye; }
+                    if (extrapolate && converted.projectionOrigin != null)
+                    {
+                        Vector3? reported = TrafficCueExtrapolator.TryReportedVelocity(target.HasHeading, target.Heading,
+                            target.GroundSpeedKnots * KnotsToMetersPerSecond, target.HasVerticalSpeed,
+                            target.VerticalRateFpm * FeetPerMinuteToMetersPerSecond, out Vector3 v) ? v : (Vector3?)null;
+                        _extrapolator.Observe(converted.id, converted.worldOffset, target.Latitude, target.Longitude,
+                            target.AltitudeFeet * 0.3048f, now - Mathf.Max(0f, target.TimeSinceUpdate), _ownSampleTime, reported, ownVelocity, now);
+                        converted.extrapolator = _extrapolator;
+                        _observedIds.Add(converted.id);
+                    }
+                    _convertedTargets.Add(converted);
+                }
                 else staleTargets++;
             }
+            // Withdrawn, lost or stale targets lose their track at once; nothing is carried forward for them.
+            if (extrapolate) _extrapolator.Retain(_observedIds); else _extrapolator.Clear();
             SourceStatus = _convertedTargets.Count > 0 ? "LIVE TRAFFIC" : staleTargets > 0 ? "TRAFFIC DATA STALE" : "NO TRAFFIC IN RANGE";
             
             // Update only traffic targets so weather indicators can coexist.
@@ -282,10 +337,58 @@ namespace IndicatorSystem.Integration
             };
         }
 
+        /// <summary>Ownship ground velocity (east, up, north) from the live feed, if it is valid.</summary>
+        private Vector3? OwnVelocity()
+        {
+            var data = _feed != null ? _feed.LatestRawFlightData : null;
+            if (data == null || !data.groundVelocityValid || float.IsNaN(data.track) || float.IsInfinity(data.track) ||
+                float.IsNaN(data.groundSpeed) || float.IsInfinity(data.groundSpeed)) return null;
+            return TrafficCueExtrapolator.TryReportedVelocity(true, data.track, data.groundSpeed * KnotsToMetersPerSecond, true,
+                data.verticalSpeed * FeetPerMinuteToMetersPerSecond, out Vector3 v) ? v :
+                data.groundSpeed <= .1f ? Vector3.zero : (Vector3?)null;
+        }
+
+        /// <summary>
+        /// Where the simulator's pilot eye is relative to the aircraft reference point, in Unity world axes (east, up, north).
+        /// X-Plane reports the head position in aircraft axes (x right, y up, z aft; metres); in its 3-D cockpit view the
+        /// out-the-window camera is exactly there. False when the feed does not carry it.
+        /// </summary>
+        private bool TryPilotEyeOffset(out Vector3 eye)
+        {
+            eye = Vector3.zero;
+            var snapshot = _feed != null ? _feed.LatestSnapshot : null;
+            var data = _feed != null ? _feed.LatestRawFlightData : null;
+            if (snapshot == null || data == null || !data.attitudeValid) return false;
+            var values = snapshot.Systems;
+            if (!values.TryGetValue(PilotHeadX, out float x) || !values.TryGetValue(PilotHeadY, out float y) || !values.TryGetValue(PilotHeadZ, out float z))
+                return false;
+            return TryPilotEyeOffsetWorld(new Vector3(x, y, z), data.heading, data.pitch, data.roll, out eye);
+        }
+
+        /// <summary>Rotates an X-Plane aircraft-axes head position (x right, y up, z aft) by true heading, pitch (nose up +) and
+        /// roll (right wing down +) into Unity world axes (x east, y up, z north).</summary>
+        public static bool TryPilotEyeOffsetWorld(Vector3 pilotHead, float headingDegrees, float pitchDegrees, float rollDegrees, out Vector3 eye)
+        {
+            eye = Vector3.zero;
+            if (!Finite(pilotHead.x) || !Finite(pilotHead.y) || !Finite(pilotHead.z) || !Finite(headingDegrees) || !Finite(pitchDegrees) ||
+                !Finite(rollDegrees) || pilotHead.sqrMagnitude > 50f * 50f) return false;
+            eye = Quaternion.Euler(-pitchDegrees, headingDegrees, -rollDegrees) * new Vector3(pilotHead.x, pilotHead.y, -pilotHead.z);
+            return true;
+        }
+
+        private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
+        private static bool DesktopCockpitView()
+        {
+            var view = Camera.main != null ? Camera.main.GetComponent<AircraftControl.Camera.AircraftCameraController>() : null;
+            return view != null && view.AircraftTransform != null && UsesSmoothedCockpitRig(view);
+        }
+
         private Transform GetPositionReference()
         {
             var view = Camera.main != null ? Camera.main.GetComponent<AircraftControl.Camera.AircraftCameraController>() : null;
-            if (view != null && view.AircraftTransform != null) return view.AircraftTransform;
+            if (view != null && view.AircraftTransform != null)
+                return UsesSmoothedCockpitRig(view) ? view.transform : view.AircraftTransform;
             if (positionReference != null)
             {
                 return positionReference;
@@ -301,6 +404,24 @@ namespace IndicatorSystem.Integration
             return transform;
         }
         
+        /// <summary>
+        /// The desktop cockpit camera follows the aircraft with position smoothing (cockpitPositionSmoothing), so in flight
+        /// it trails the aircraft by about ground speed x 0.17 s. A traffic cue is a relative vector from ownship, so it
+        /// must be anchored to the point the view is rendered from, or every target is shown as seen from that trailing
+        /// point. A tracked XR head follows the aircraft directly, and chase/free views are not ownship views; those keep
+        /// the aircraft transform.
+        /// </summary>
+        private static bool UsesSmoothedCockpitRig(AircraftControl.Camera.AircraftCameraController view)
+        {
+            if (view == null || view.Mode != AircraftControl.Camera.AircraftCameraController.CameraMode.Cockpit) return false;
+            if (UnityEngine.XR.XRSettings.isDeviceActive) return false;
+#if ENABLE_INPUT_SYSTEM
+            var tracked = view.GetComponent<UnityEngine.InputSystem.XR.TrackedPoseDriver>();
+            if (tracked != null && tracked.isActiveAndEnabled) return false;
+#endif
+            return true;
+        }
+
         private Color GetColorForThreatLevel(ThreatLevel level)
         {
             if (indicatorController?.Settings != null)
@@ -364,12 +485,23 @@ namespace IndicatorSystem.Integration
         public float RollDegrees => rollDegrees;
         public float VerticalSpeedFpm => verticalSpeedFpm;
         public float bearingFromOwn;
+        /// <summary>Bounded projection between samples; null shows the latest sample (worldOffset) as received.</summary>
+        public TrafficCueExtrapolator extrapolator;
         
         // IIndicatorTarget implementation
         public string Id => id;
         // Relative bearing is already in world-north axes. Only translate with
         // ownship; never rotate a target when the aircraft or pilot turns.
-        public Vector3 WorldPosition => projectionOrigin != null ? projectionOrigin.position + worldOffset : worldPosition;
+        public Vector3 WorldPosition
+        {
+            get
+            {
+                if (projectionOrigin == null) return worldPosition;
+                Vector3 offset = worldOffset;
+                if (extrapolator != null && extrapolator.TryEvaluate(id, Time.realtimeSinceStartupAsDouble, out Vector3 projected)) offset = projected;
+                return projectionOrigin.position + offset;
+            }
+        }
         public Color DisplayColor => displayColor;
         public int Priority => priority;
         public IndicatorType Type => IndicatorType.Traffic;

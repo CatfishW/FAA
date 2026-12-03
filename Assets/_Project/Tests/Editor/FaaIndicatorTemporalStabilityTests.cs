@@ -57,17 +57,24 @@ namespace FAA.Customization.Tests
                 Assert.That(Get(data,"ScreenPosition"),Is.EqualTo(at),"A visible target anchor must remain exact.");
             }
         }
-        [Test] public void SuppressedCueRequiresClearanceBeforeReappearingRatherThanBlinkingAtAnObstacleEdge()
+        [Test] public void HiddenReadoutRequiresClearanceBeforeReappearingWhileTheInViewGlyphStaysDrawn()
         {
             object data=Data(new Vector2(960,500),true);object[] args={data,1f,settings};
             Rect b=(Rect)T("IndicatorSystem.Display.PilotIndicatorCue").GetMethod("ScreenBoundsForSettings").Invoke(null,args);
-            occupied.Add(new Rect(b.xMax-.1f,b.yMin,100,b.height));Assert.That(Layout(ref data,out _),Is.False);
+            // Obstacles just inside both possible readout sides: the tag cannot be shown, the target glyph must be.
+            occupied.Add(new Rect(b.xMax-.1f,b.yMin,100,b.height));occupied.Add(new Rect(960-(b.xMax-960)-100+.1f,b.yMin,100,b.height));
+            Assert.That(Layout(ref data,out _),Is.True);Assert.That((bool)Get(data,"HideReadout"),Is.True);
             for(int i=0;i<60;i++)
             {
-                occupied[0]=new Rect(b.xMax+(i%2==0?.1f:-.1f),b.yMin,100,b.height);data=Data(new Vector2(960,500),true);
-                Assert.That(Layout(ref data,out _),Is.False,"Subpixel clearance must not reacquire and release the whole cue.");
+                float j=i%2==0?.1f:-.1f;
+                occupied[0]=new Rect(b.xMax+j,b.yMin,100,b.height);occupied[1]=new Rect(960-(b.xMax-960)-100-j,b.yMin,100,b.height);data=Data(new Vector2(960,500),true);
+                Assert.That(Layout(ref data,out _),Is.True,"An in-view target glyph is never withdrawn by the layout.");
+                Assert.That((bool)Get(data,"HideReadout"),Is.True,"Subpixel clearance must not flash the data tag.");
+                Assert.That(Get(data,"ScreenPosition"),Is.EqualTo(new Vector2(960,500)));
             }
-            occupied[0]=new Rect(b.xMax+12f,b.yMin,100,b.height);data=Data(new Vector2(960,500),true);Assert.That(Layout(ref data,out _),Is.True);
+            occupied[0]=new Rect(b.xMax+12f,b.yMin,100,b.height);data=Data(new Vector2(960,500),true);
+            Assert.That(Layout(ref data,out Rect shown),Is.True);Assert.That((bool)Get(data,"HideReadout"),Is.False);
+            foreach(Rect obstacle in occupied)Assert.That(shown.Overlaps(obstacle),Is.False);
         }
         [Test] public void TrueOnscreenAnchorsAndGeometricVisibilityAreNeverSmoothedOrReclassified()
         {

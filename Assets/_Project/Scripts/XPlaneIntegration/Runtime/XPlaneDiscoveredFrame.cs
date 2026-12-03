@@ -27,7 +27,9 @@ namespace FAA.XPlaneIntegration.Runtime
         public static readonly string[] Subscriptions=Core.Concat(new[]{
             Clock,Version,"sim/time/paused",
             "sim/flightmodel/engine/ENGN_TRQ[0]","sim/flightmodel/engine/ENGN_TRQ[1]",
-            "sim/aircraft/controls/acf_trq_max_eng",Prefix+"hpath",Prefix+"y_agl",Prefix+"true_airspeed",Prefix+"mag_psi","sim/flightmodel/forces/g_side",
+            "sim/aircraft/controls/acf_trq_max_eng",Prefix+"hpath",Prefix+"y_agl",Prefix+"true_airspeed",Prefix+"mag_psi",
+            // Attitude in the local geodetic frame (true north / local vertical), consistent with lat/lon-derived traffic and true track.
+            Prefix+"true_theta",Prefix+"true_phi",Prefix+"true_psi","sim/flightmodel/forces/g_side",
             "sim/aircraft/engine/acf_num_engines","sim/flightmodel/engine/ENGN_driv_TRQ[0]","sim/flightmodel/engine/ENGN_driv_TRQ[1]",
             "sim/flightmodel/engine/POINT_max_TRQ[0]","sim/flightmodel/engine/POINT_max_TRQ[1]",
             "sim/cockpit2/engine/indicators/prop_speed_rpm[0]","sim/cockpit2/engine/indicators/prop_speed_rpm[1]",
@@ -38,13 +40,24 @@ namespace FAA.XPlaneIntegration.Runtime
             // (read-only, offset-applied to the geometric altitude by XPlane12ApiHudBridge.TryGetIndicatedAltitudeFeet).
             "sim/cockpit2/autopilot/heading_dial_deg_mag_pilot","sim/cockpit/autopilot/heading_mag","sim/cockpit2/gauges/indicators/altitude_ft_pilot",
             "sim/cockpit2/radios/nav1_has_glideslope","sim/cockpit2/radios/indicators/nav1_hdef_dots_pilot","sim/cockpit2/radios/indicators/nav1_vdef_dots_pilot",
-            "sim/weather/aircraft/wind_speed_kt","sim/weather/aircraft/wind_direction_deg","sim/weather/aircraft/barometer_sealevel_inhg",
-            "sim/weather/aircraft/ambient_temperature_c","sim/weather/visibility_reported_m","sim/weather/aircraft/precipitation_on_aircraft_ratio"
-        }).Concat(Enumerable.Range(1,19).SelectMany(i => new[]{"lat","lon","el","psi","the","phi","v_x","v_y","v_z"}
+            // X-Plane 12 weather names (the older aircraft/wind_speed_kt, wind_direction_deg, barometer_sealevel_inhg and
+            // ambient_temperature_c do not exist in 12.x, which left fewer than three weather values and kept the weather
+            // radar on WAITING FOR DATA). These are the names XPlane12ApiHudBridge reads for wind, baro and the radar picture.
+            "sim/weather/aircraft/wind_now_speed_msc","sim/weather/aircraft/wind_now_direction_degt","sim/weather/barometer_sealevel_inhg",
+            "sim/weather/aircraft/temperature_ambient_deg_c","sim/weather/visibility_reported_m","sim/weather/aircraft/precipitation_on_aircraft_ratio",
+            "sim/weather/region/rain_percent","sim/weather/region/visibility_reported_sm","sim/weather/region/cloud_base_msl_m[0]",
+            "sim/weather/region/cloud_coverage_percent[0]","sim/weather/region/cloud_coverage_percent[1]","sim/weather/region/cloud_coverage_percent[2]",
+            // Remaining cloud bases and all tops, for the conformal 3-D cloud layers (FaaWeatherConformalLayer).
+            "sim/weather/region/cloud_base_msl_m[1]","sim/weather/region/cloud_base_msl_m[2]",
+            "sim/weather/region/cloud_tops_msl_m[0]","sim/weather/region/cloud_tops_msl_m[1]","sim/weather/region/cloud_tops_msl_m[2]"
+        }).Concat(Enumerable.Range(0,13).Select(i => "sim/weather/region/turbulence["+i+"]"))
+            .Concat(Enumerable.Range(1,19).SelectMany(i => new[]{"lat","lon","el","psi","the","phi","v_x","v_y","v_z"}
             .Select(field => "sim/multiplayer/position/plane"+i+"_"+field)))
             .Concat(Enumerable.Range(0,160).Select(i => "sim/cockpit2/tcas/targets/icao_type["+i+"]"))
             .Concat(Enumerable.Range(0,20).Select(i => "sim/cockpit2/tcas/targets/modeS_id["+i+"]"))
-            .Concat(new[]{"sim/operation/override/override_TCAS"}).Distinct().ToArray();
+            .Concat(new[]{"sim/operation/override/override_TCAS"})
+            // Pilot's eye relative to the aircraft reference point (aircraft axes, metres): the 3-D cockpit camera position.
+            .Concat(new[]{"sim/graphics/view/pilots_head_x","sim/graphics/view/pilots_head_y","sim/graphics/view/pilots_head_z"}).Distinct().ToArray();
         public static double Now=>System.Diagnostics.Stopwatch.GetTimestamp()/(double)System.Diagnostics.Stopwatch.Frequency;
         public static bool Finite(double v)=>!double.IsNaN(v)&&!double.IsInfinity(v);
         public static bool CoreValid(IDictionary<string,double> values)

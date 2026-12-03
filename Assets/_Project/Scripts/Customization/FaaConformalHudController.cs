@@ -36,6 +36,8 @@ namespace FAA.Customization
         [Tooltip("Render earth/scene-referenced rotorcraft cues separately from the fixed instruments. Legacy projection remains available when disabled.")]
         [SerializeField] private bool useRotorcraftSceneLayer = true;
         private FaaRotorcraftConformalLayer _rotorcraftLayer;
+        // Conformal weather (cloud layers, SIM WX cells) rides on the same scene-layer path and camera as the rotorcraft cues.
+        private FaaWeatherConformalLayer _weatherLayer;
 
         [Header("Scene bindings")]
         [SerializeField] private string screenCanvasName = "FAASymbologyCanvas";
@@ -158,6 +160,7 @@ namespace FAA.Customization
             Canvas.preWillRenderCanvases -= RefreshRenderProjection;
             Application.onBeforeRender -= RefreshRenderProjection;
             if (_rotorcraftLayer != null) _rotorcraftLayer.enabled = false;
+            if (_weatherLayer != null) _weatherLayer.enabled = false;
             HoldBoresightView(false);
             RestoreHeadFixedRoot();
             RestoreLegacyRenderFrame();
@@ -192,6 +195,7 @@ namespace FAA.Customization
             if (!ResolveTargets())
             {
                 if (_rotorcraftLayer != null) _rotorcraftLayer.enabled = false;
+                if (_weatherLayer != null) _weatherLayer.enabled = false;
                 HoldBoresightView(false);
                 RestoreLegacyRenderFrame();
                 return;
@@ -333,10 +337,15 @@ namespace FAA.Customization
                     _rotorcraftLayer = GetComponent<FaaRotorcraftConformalLayer>() ?? gameObject.AddComponent<FaaRotorcraftConformalLayer>();
                 _rotorcraftLayer.Bind(projectionCamera, aircraftTransform, _screenCanvas);
                 _rotorcraftLayer.enabled = true;
+                if (_weatherLayer == null && !TryGetComponent(out _weatherLayer))
+                    _weatherLayer = gameObject.AddComponent<FaaWeatherConformalLayer>();
+                _weatherLayer.Bind(projectionCamera, aircraftTransform, _screenCanvas);
+                if (!_weatherLayer.enabled) _weatherLayer.enabled = true;
                 HoldBoresightView(true);
                 return;
             }
             if (_rotorcraftLayer != null) _rotorcraftLayer.enabled = false;
+            if (_weatherLayer != null) _weatherLayer.enabled = false;
             HoldBoresightView(false);
             bool useWorldSpace = presentationMode == HudPresentationMode.Conformal &&
                                  useWorldSpaceConformalCanvas && _conformalCanvas != null;

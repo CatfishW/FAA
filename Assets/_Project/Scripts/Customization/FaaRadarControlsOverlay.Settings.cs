@@ -24,6 +24,7 @@ namespace FAA.Customization
         private readonly System.Collections.Generic.Dictionary<RectTransform, int> _builtSettingsPages = new();
         private TMP_Text _weatherHelp, _trafficHelp, _trafficSourceText;
         private TMP_Text _weatherPowerCaption, _trafficChartCaption, _trafficBackgroundCaption, _trafficBandText;
+        private TMP_Text _weather3DText, _weather3DCaption, _weather3DFollowText, _weather3DFollowCaption;
         private string _pageHint = SettingsHint;
 
         /// <summary>2-D overlay dock: directly left of the traffic scope (one tap opens only this drawer).</summary>
@@ -32,7 +33,7 @@ namespace FAA.Customization
 
         public void SelectSettingsPage(FaaRadarKind kind, int page)
         {
-            if (kind == FaaRadarKind.Weather) _weatherSettingsPage = Mathf.Clamp(page, 0, 1);
+            if (kind == FaaRadarKind.Weather) _weatherSettingsPage = Mathf.Clamp(page, 0, 2);
             else _trafficSettingsPage = Mathf.Clamp(page, 0, 2);
             // Selecting a page is not a visibility toggle. Touch users should
             // never lose the panel after adjusting a setting.
@@ -125,7 +126,7 @@ namespace FAA.Customization
         private void EnsureReadableWeatherControls(RectTransform strip)
         {
             var root = PrepareSettings(strip, "WEATHER SETTINGS", false, _weatherSettingsPage, out _weatherHelp);
-            SettingsTabs(root, FaaRadarKind.Weather, _weatherSettingsPage, _weatherHelp, "Radar", "Display");
+            SettingsTabs(root, FaaRadarKind.Weather, _weatherSettingsPage, _weatherHelp, "Radar", "Display", "Scene");
             if (_weatherSettingsPage == 0)
             {
                 _weatherRangeText = StepSetting(root, "WXRange", 0, "Range · nautical miles", WeatherRangeDown, WeatherRangeUp, _weatherHelp,
@@ -136,6 +137,18 @@ namespace FAA.Customization
                     "Lower antenna tilt by 0.5°. Negative tilt points below the horizon.", "Raise antenna tilt by 0.5°. Positive tilt points above the horizon.", "−", "+");
                 _weatherGainText = StepSetting(root, "WXGain", 3, "Echo gain · decibels", WeatherGainDown, WeatherGainUp, _weatherHelp,
                     "Reduce echo gain by 1 dB. Available range: −8 to +8 dB.", "Increase echo gain by 1 dB. Available range: −8 to +8 dB.");
+            }
+            else if (_weatherSettingsPage == 2)
+            {
+                // The conformal (3D) weather switch lives with the radar it complements; it follows DISPLAY until set here.
+                _weather3DText = ChoiceSetting(root, "WX3DGroup", "WX3DToggle", 0, "Scene weather 3D · on", "Turn 3D off",
+                    FaaWeatherConformalToggle.Toggle, _weatherHelp,
+                    "Show or hide cloud layers and SIM WX cells in the outside view. The radar picture is not changed.", out _weather3DCaption);
+                _weather3DFollowText = ChoiceSetting(root, "WX3DFollowGroup", "WX3DFollow", 1, "3D default · follows display", "Following display",
+                    FaaWeatherConformalToggle.FollowRadarDisplay, _weatherHelp,
+                    "Return the 3D switch to following this radar's DISPLAY selector.", out _weather3DFollowCaption);
+                InfoSetting(root, "WX3DCloudSource", 2, "Cloud layers · source", "X-Plane regional layers");
+                InfoSetting(root, "WX3DCellSource", 3, "Rain cells · source", "SIM WX · illustrative");
             }
             else
             {
@@ -161,6 +174,15 @@ namespace FAA.Customization
                         new Vector2(x + 19f, y), new Vector2(78f, 20f), PrimaryTextColor);
                 }
             }
+        }
+
+        /// <summary>A read-only card: a caption and a value line (no control).</summary>
+        private TMP_Text InfoSetting(RectTransform root, string name, int slot, string caption, string value)
+        {
+            var card = SettingCard(root, name, slot, caption, out _);
+            var text = SettingsText(card, "Info Value", value, ValueFont, new Vector2(10, 29), new Vector2(202, 34), PrimaryTextColor);
+            text.alignment = TextAlignmentOptions.MidlineLeft;
+            return text;
         }
 
         private void EnsureReadableTrafficControls(RectTransform strip)
@@ -368,6 +390,13 @@ namespace FAA.Customization
             bool weatherOn = weatherPresentation == null || weatherPresentation.IsDisplayOn;
             SetText(_weatherPowerText, weatherOn ? "Turn display off" : "Turn display on");
             SetText(_weatherPowerCaption, weatherOn ? "Local display · on" : "Local display · off");
+            bool weather3D = FaaWeatherConformalToggle.IsOn; // the switch's own source (the scene's weather radar panel)
+            SetText(_weather3DText, weather3D ? "Turn 3D off" : "Turn 3D on");
+            SetText(_weather3DCaption, weather3D ? "Scene weather 3D · on" : "Scene weather 3D · off");
+            bool following = !FaaWeatherConformalToggle.HasExplicitState;
+            SetText(_weather3DFollowText, following ? "Following display" : "Follow display");
+            SetText(_weather3DFollowCaption, following ? "3D default · follows display" : "3D default · set manually");
+            SetButtonActive(_weather3DFollowText, following);
             if (_trafficController != null)
             {
                 SetText(_trafficBandText, TrafficRadar.TrafficAltitudeBands.ReadableLabel(_trafficController.AltitudeBand));

@@ -60,7 +60,7 @@ namespace IndicatorSystem.Controller
         private sealed class CuePresentation
         {
             public readonly ScreenIndicatorCalculator.VisibilityHistory Visibility = new ScreenIndicatorCalculator.VisibilityHistory();
-            public bool HasSide, Left, HasEdgePosition, Displaced, Suppressed;
+            public bool HasSide, Left, HasEdgePosition, Displaced, Suppressed, ReadoutHidden;
             public float EdgeY, Scale;
             public Rect Region;
         }
@@ -632,7 +632,24 @@ namespace IndicatorSystem.Controller
                 {data=alternate;bounds=other;state.Left=data.ReadoutOnLeft;}
             }
             bool offscreen=data.Visibility!=IndicatorVisibility.OnScreen;
-            if(!offscreen){state.HasEdgePosition=false;state.Displaced=false;}
+            if(!offscreen)
+            {
+                // A target in view is drawn at its true conformal position even over central symbology (it matters most
+                // crossing ahead of the nose). Only its data tag gives way: try the other side, else drop the tag. The tag
+                // returns only with useful clearance, so it does not flash at an obstacle edge.
+                state.HasEdgePosition=false;state.Displaced=false;state.Suppressed=false;
+                float margin=state.ReadoutHidden?4f*scale:0f;
+                if(!ClearWithMargin(bounds,_occupiedCueBounds,margin))
+                {
+                    var alternate=data;alternate.ReadoutOnLeft=!data.ReadoutOnLeft;
+                    Rect other=PilotIndicatorCue.ScreenBoundsForSettings(alternate,scale,settings);
+                    if(other.xMin>=region.xMin-.01f&&other.xMax<=region.xMax+.01f&&ClearWithMargin(other,_occupiedCueBounds,margin))
+                    {data=alternate;bounds=other;state.Left=data.ReadoutOnLeft;}
+                    else
+                    {data.HideReadout=true;bounds=PilotIndicatorCue.ScreenBoundsForSettings(data,scale,settings);state.ReadoutHidden=true;return true;}
+                }
+                state.ReadoutHidden=false;return true;
+            }
             else
             {
                 float originalY=data.ScreenPosition.y;

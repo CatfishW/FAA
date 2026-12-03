@@ -89,6 +89,8 @@ namespace IndicatorSystem.Core
         public Rect ProjectionRect;
         // Controller-owned presentation choice. The projected target and its visibility stay geometric.
         public bool HasReadoutSide, ReadoutOnLeft;
+        /// <summary>Controller-owned: draw the target glyph without its data tag (the tag would cover other symbology).</summary>
+        public bool HideReadout;
         
         /// <summary>Bearing from own aircraft to target in degrees</summary>
         public float BearingFromOwn;

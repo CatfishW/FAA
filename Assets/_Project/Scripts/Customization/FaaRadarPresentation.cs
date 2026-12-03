@@ -15,8 +15,11 @@ namespace FAA.Customization
     /// Every text is at least the FAA minimum (FaaRadarVisualStyle.MinimumFont) at its rendered size: the chrome is scaled by
     /// FaaRadarVisualStyle.ReadabilityScale on small world-space panels, footers sit on an opaque plate, numeric fields are sized
     /// from their widest value (never ellipsis-truncated), and low-priority footer parts are dropped instead of truncated.
-    /// The weather footer is one row (range | mode · tilt); the traffic footer is two (range | orientation, then the
-    /// always-annunciated altitude band | traffic count).
+    /// Both footers are two rows. Weather: range | mode · tilt, then the picture's provenance (what is X-Plane data and what is
+    /// synthesized). Traffic: range | orientation, then the always-annunciated altitude band | traffic count.
+    /// Weather freshness is the HUD rule (thesis Eq. fresh): feed healthy, packet age &lt;= a_max = 1 s, X-Plane weather values
+    /// present, and a picture no older than a_max plus its 1 s publication period (+0.5 s). Anything else withdraws the picture
+    /// (alpha 0, no frozen ghost) and shows DATA STALE / WAITING / NO WEATHER DATA.
     /// </summary>
     [ExecuteAlways, DisallowMultipleComponent]
     public sealed class FaaRadarPresentation : MonoBehaviour
@@ -24,8 +27,12 @@ namespace FAA.Customization
         /// <summary>Space reserved above the radar root for the header at scale 1 (see <see cref="HeaderExtent"/>).</summary>
         public const float HeaderClearance = 64f;
         public const float HeaderHeight = 56f;
-        /// <summary>Single-row footer height (weather).</summary>
+        /// <summary>Single-row footer height (one row of text).</summary>
         public const float FooterHeight = 28f;
+        /// <summary>Two-row weather footer height (range | mode · tilt, then provenance).</summary>
+        public const float WeatherFooterHeight = 50f;
+        /// <summary>Weather data freshness limit (a_max, the HUD's own) and the picture age limit (a_max + 1 s publication + 0.5 s).</summary>
+        public const float WeatherMaximumPacketAgeSeconds = 1f, WeatherPictureMaximumAgeSeconds = 2.5f;
         /// <summary>Two-row footer height (traffic).</summary>
         public const float TrafficFooterHeight = 50f;
         /// <summary>Header/footer plates are never narrower than this (reference units), so the title, the DISPLAY selector and a
@@ -43,13 +50,18 @@ namespace FAA.Customization
 
         [SerializeField] private FaaRadarKind radarKind;
         [SerializeField] private bool displayEnabled = true;
+        [Tooltip("Weather only: second footer row naming what is X-Plane data and what is synthesized (CELLS SIMULATED · X-PLANE PRECIP n%).")]
+        [SerializeField] private bool showWeatherProvenance = true;
         [SerializeField] private XPlane12ApiHudBridge bridge;
         [SerializeField] private XPlaneOriginalWeatherRadarDisplay weatherDisplay;
         [SerializeField] private WeatherRadarDataProvider weatherData;
         [SerializeField] private TrafficRadarDisplay trafficDisplay;
         [SerializeField] private TrafficRadarController trafficController;
         private RectTransform _header, _footer, _messageRoot, _switch;
-        private TMP_Text _title, _source, _switchCaption, _onLabel, _offLabel, _range, _detail, _band, _count, _message, _messageHint;
+        private TMP_Text _title, _source, _switchCaption, _onLabel, _offLabel, _range, _detail, _band, _count, _message, _messageHint, _provenance;
+        private WeatherRadarProviderBase _weatherProvider;
+        private string _provenanceText = string.Empty;
+        private int _shownPrecipitation = int.MinValue;
         private Image _onSegment, _offSegment, _footerPlate;
         private CanvasGroup _content;
         private RadarTrafficOverlay _trafficOverlay;
@@ -73,6 +85,12 @@ namespace FAA.Customization
         public bool IsDisplayOn => displayEnabled;
         public FaaRadarKind RadarKind => radarKind;
         public DataState CurrentState { get; private set; }
+        /// <summary>The data state as if DISPLAY were ON: lets the 3D weather layer agree with the picture even while the panel is hidden.</summary>
+        public DataState DataStateIgnoringDisplay { get; private set; }
+        /// <summary>The weather radar panel in the scene (last enabled), used by the conformal weather layer and its switch.</summary>
+        public static FaaRadarPresentation ActiveWeather { get; private set; }
+        /// <summary>Provenance line under the weather picture (what is X-Plane data, what is synthesized).</summary>
+        public string ProvenanceText => _provenance != null ? _provenance.text : string.Empty;
         public string StatusText => _source != null ? _source.text : string.Empty;
         /// <summary>Readability scale currently applied to this radar's text (1 on reference-scale canvases).</summary>
         public float ChromeScale => _scale;
@@ -88,7 +106,7 @@ namespace FAA.Customization
             }
         }
         /// <summary>Height of this radar's footer plate in reference units (one row for weather, two for traffic).</summary>
-        public float FooterPlateHeight => radarKind == FaaRadarKind.Traffic ? TrafficFooterHeight : FooterHeight;
+        public float FooterPlateHeight => radarKind == FaaRadarKind.Traffic ? TrafficFooterHeight : showWeatherProvenance ? WeatherFooterHeight : FooterHeight;
 
         private static readonly Color Text = FaaRadarVisualStyle.TextPrimary;
         private static readonly Color Muted = FaaRadarVisualStyle.TextSecondary;
@@ -103,6 +121,7 @@ namespace FAA.Customization
         {
             radarKind = kind;
             bridge = source;
+            RegisterWeather();
             ResolveReferences();
             EnsureChrome();
             RefreshPresentation();
@@ -110,13 +129,21 @@ namespace FAA.Customization
 
         private void OnEnable()
         {
+            RegisterWeather();
             ResolveReferences();
             EnsureChrome();
             RefreshPresentation();
         }
 
+        private void RegisterWeather()
+        {
+            if (radarKind == FaaRadarKind.Weather && isActiveAndEnabled) ActiveWeather = this;
+            else if (ActiveWeather == this) ActiveWeather = null;
+        }
+
         private void OnDisable()
         {
+            if (ActiveWeather == this) ActiveWeather = null;
             if (_content != null) _content.alpha = 1f;
             if (trafficDisplay != null) trafficDisplay.InstrumentDisplayEnabled = true;
         }
@@ -129,8 +156,9 @@ namespace FAA.Customization
                 _nextRefresh = Time.unscaledTime + .25f;
                 RefreshPresentation();
             }
+            // Weather that is not live is withdrawn completely (the message names why); traffic keeps its faint reference.
             float alpha = CurrentState == DataState.DisplayOff ? 0f :
-                CurrentState == DataState.Live || CurrentState == DataState.Preview ? 1f : .12f;
+                CurrentState == DataState.Live || CurrentState == DataState.Preview ? 1f : radarKind == FaaRadarKind.Weather ? 0f : .12f;
             // Fade within FaaHudStyle.FadeSeconds; data that is not live is removed, not frozen.
             _visualAlpha = Application.isPlaying
                 ? Mathf.MoveTowards(_visualAlpha, alpha, Time.unscaledDeltaTime / FaaHudStyle.FadeSeconds) : alpha;
@@ -164,14 +192,15 @@ namespace FAA.Customization
         /// <summary>
         /// Provenance that matches the actual source (RDR-08/17): synthetic training cells and the network fallback feed are named
         /// as such, with the same words as the status chip ("FALLBACK DATA"). "LIVE" is reserved for the local X-Plane simulator;
-        /// neither the fallback feed nor synthetic training cells are ever called live.
+        /// neither the fallback feed nor synthetic training cells are ever called live. The procedural picture is "SIM WX": its
+        /// magnitudes are live X-Plane values but its spatial cell pattern is synthesized, so it is never called X-Plane radar.
         /// </summary>
         public static string SourceText(bool weather, bool fallbackFeed, bool trainingWeather, bool proceduralWeather,
             bool playing, bool fresh, bool previous)
         {
             string provenance = weather && trainingWeather ? "TRAINING WX"
                 : fallbackFeed ? "FALLBACK DATA"
-                : weather ? (proceduralWeather ? "X-PLANE WX" : "X-PLANE") : "X-PLANE";
+                : weather ? (proceduralWeather ? "SIM WX" : "X-PLANE") : "X-PLANE";
             bool notSimulator = (weather && trainingWeather) || fallbackFeed;
             if (notSimulator && playing && fresh) return provenance;
             string freshness = !playing ? "PREVIEW" : fresh ? "LIVE" : previous ? "STALE" : "WAITING";
@@ -180,6 +209,29 @@ namespace FAA.Customization
 
         public static bool SourceIsCaution(bool fallbackFeed, bool trainingWeather, bool playing, bool fresh) =>
             fallbackFeed || trainingWeather || (playing && !fresh);
+
+        /// <summary>
+        /// Weather freshness (HUD rule, a_max = 1 s): a healthy feed with packet age within a_max, X-Plane weather values present and
+        /// a picture no older than <see cref="WeatherPictureMaximumAgeSeconds"/>. Standby and known power-off need no picture.
+        /// </summary>
+        public static bool WeatherFresh(bool feedHealthy, float packetAge, bool hasWeatherValues, float pictureAge, bool standbyOrOff) =>
+            FaaRotorcraftCueMath.Fresh(feedHealthy, packetAge, WeatherMaximumPacketAgeSeconds) && hasWeatherValues &&
+            (standbyOrOff || (pictureAge >= 0f && pictureAge <= WeatherPictureMaximumAgeSeconds));
+
+        /// <summary>
+        /// Footer provenance parts in priority order (the caveat first, so it is never dropped): synthetic training cells are named
+        /// as not X-Plane weather; the procedural picture's cell pattern is simulated while its precipitation magnitude is X-Plane's.
+        /// </summary>
+        public static int ProvenanceParts(string[] into, bool training, bool procedural, bool hasPrecipitation, int precipitationPercent)
+        {
+            for (int i = 0; i < into.Length; i++) into[i] = null;
+            if (training) { into[0] = "SYNTHETIC CELLS"; into[1] = "NOT X-PLANE WX"; return 2; }
+            if (!procedural) { into[0] = "X-PLANE RADAR RASTER"; return 1; }
+            into[0] = "CELLS SIMULATED";
+            if (!hasPrecipitation) return 1;
+            into[1] = "X-PLANE PRECIP " + Mathf.Clamp(precipitationPercent, 0, 100).ToString(System.Globalization.CultureInfo.InvariantCulture) + "%";
+            return 2;
+        }
 
         /// <summary>Range readout with its unit, e.g. "160 NM". Never abbreviated or truncated.</summary>
         public static string FormatRange(float range) => range.ToString("0.#") + " NM";
@@ -249,6 +301,8 @@ namespace FAA.Customization
             {
                 if (weatherDisplay == null) weatherDisplay = GetComponentInChildren<XPlaneOriginalWeatherRadarDisplay>(true);
                 if (weatherData == null) weatherData = GetComponentInChildren<WeatherRadarDataProvider>(true);
+                if (_weatherProvider == null && weatherDisplay != null) _weatherProvider = weatherDisplay.GetComponentInParent<WeatherRadarProviderBase>(true);
+                if (_weatherProvider == null) _weatherProvider = GetComponentInChildren<WeatherRadarProviderBase>(true);
                 if (_content == null && weatherDisplay != null)
                     _content = EnsureContentGroup(weatherDisplay.gameObject);
             }
@@ -294,9 +348,12 @@ namespace FAA.Customization
             _detail = Label(_footer, "Mode", DetailFont, TextAlignmentOptions.MidlineRight);
             _band = Label(_footer, "Altitude Band", DetailFont, TextAlignmentOptions.MidlineLeft);
             _count = Label(_footer, "Traffic Count", DetailFont, TextAlignmentOptions.MidlineRight);
+            _provenance = Label(_footer, "Provenance", DetailFont, TextAlignmentOptions.MidlineLeft);
             bool traffic = radarKind == FaaRadarKind.Traffic;
             if (_band.gameObject.activeSelf != traffic) _band.gameObject.SetActive(traffic);
             if (_count.gameObject.activeSelf != traffic) _count.gameObject.SetActive(traffic);
+            bool provenanceRow = !traffic && showWeatherProvenance;
+            if (_provenance.gameObject.activeSelf != provenanceRow) _provenance.gameObject.SetActive(provenanceRow);
             _messageRoot = Child(transform, "Radar Availability");
             var background = _messageRoot.GetComponent<Image>() ?? _messageRoot.gameObject.AddComponent<Image>();
             FaaRadarVisualStyle.ApplyRounded(background, Plate, 10);
@@ -359,7 +416,8 @@ namespace FAA.Customization
             Dock(_onLabel.rectTransform, new Vector2(.5f, .5f), Vector2.zero, new Vector2(DisplayOnWidth - 2f, 24f));
             Dock(_offLabel.rectTransform, new Vector2(.5f, .5f), Vector2.zero, new Vector2(DisplayOffWidth - 2f, 24f));
             bool traffic = radarKind == FaaRadarKind.Traffic;
-            float footerHeight = traffic ? TrafficFooterHeight : FooterHeight;
+            bool twoRows = traffic || showWeatherProvenance;
+            float footerHeight = FooterPlateHeight;
             float footerY = -(footerHeight * .5f + 6f) * s;
             Vector2 footerAnchor = new Vector2(.5f, 0f);
             if (!traffic && TryGetPictureBottom(root, out float pictureBottom))
@@ -369,10 +427,12 @@ namespace FAA.Customization
                 footerY = pictureBottom - root.rect.center.y - (footerHeight * .5f + 6f) * s;
             }
             Dock(_footer, footerAnchor, new Vector2(0f, footerY), new Vector2(width, footerHeight), null, s);
-            float rowY = traffic ? 12f : 0f, rowHeight = traffic ? 24f : FooterHeight;
+            float rowY = twoRows ? 12f : 0f, rowHeight = twoRows ? 24f : FooterHeight;
             Dock(_range.rectTransform, new Vector2(0, .5f), new Vector2(FooterPad, rowY), new Vector2(_rangeWidth, rowHeight), new Vector2(0, .5f));
             Dock(_detail.rectTransform, new Vector2(1f, .5f), new Vector2(-FooterPad, rowY), new Vector2(DetailWidth(width), rowHeight), new Vector2(1f, .5f));
             if (traffic) DockTrafficRow(width);
+            else if (_provenance != null && showWeatherProvenance)
+                Dock(_provenance.rectTransform, new Vector2(0, .5f), new Vector2(FooterPad, -12f), new Vector2(width - 2f * FooterPad, 22f), new Vector2(0, .5f));
             float messageWidth = Mathf.Min(width - 20f, 236f);
             Dock(_messageRoot, new Vector2(.5f, .5f), Vector2.zero, new Vector2(messageWidth, 86f), null, s);
             Dock(_message.rectTransform, new Vector2(.5f, .5f), new Vector2(0, 22f), new Vector2(messageWidth - 12f, 26f));
@@ -430,15 +490,27 @@ namespace FAA.Customization
             if (!Mathf.Approximately(range, _shownRange)) { _shownRange = range; _rangeText = FormatRange(range); }
             UpdateRangeWidth(_rangeText);
             LayoutChrome();
-            bool feed = bridge != null && bridge.IsFeedHealthy && bridge.LastPacketAgeSeconds <= 6f;
+            var weatherValues = weather && bridge != null ? bridge.LatestSnapshot?.Weather : null;
+            bool hasWeatherValues = FaaWeatherConformalMath.HasWeatherValues(weatherValues);
+            // Weather uses the HUD's own freshness limit (a_max = 1 s); traffic keeps its 6 s scope rule.
+            bool feed = weather
+                ? bridge != null && FaaRotorcraftCueMath.Fresh(bridge.IsFeedHealthy, bridge.LastPacketAgeSeconds, WeatherMaximumPacketAgeSeconds)
+                : bridge != null && bridge.IsFeedHealthy && bridge.LastPacketAgeSeconds <= 6f;
             bool previous = weather ? weatherDisplay != null && weatherDisplay.HasUsableTexture : bridge != null && bridge.LatestFlightData != null;
             bool standby = weather && weatherData != null && weatherData.RadarData.currentMode == RadarMode.STBY;
             bool poweredOff = weather && weatherDisplay != null && weatherDisplay.HasRadarPowerState && !weatherDisplay.IsRadarPowered;
             bool training = weather && weatherDisplay != null && weatherDisplay.IsTrainingTexture;
+            float pictureAge = weather && weatherDisplay != null && weatherDisplay.HasUsableTexture
+                ? Time.realtimeSinceStartup - weatherDisplay.LastTextureRealtime : -1f;
+            bool fresh = weather
+                ? bridge != null && WeatherFresh(bridge.IsFeedHealthy, bridge.LastPacketAgeSeconds, hasWeatherValues, pictureAge, standby || poweredOff)
+                : feed;
             // Training cells are synthetic: they are fresh only as a picture, never as X-Plane data.
-            bool fresh = feed && (!weather || standby || poweredOff || (weatherDisplay != null && weatherDisplay.HasFreshTexture));
             if (training && !feed) fresh = weatherDisplay.HasFreshTexture;
+            bool noWeatherValues = weather && feed && !hasWeatherValues && !training;
             CurrentState = ResolveState(displayEnabled, Application.isPlaying, fresh, previous, standby, poweredOff);
+            DataStateIgnoringDisplay = ResolveState(true, Application.isPlaying, fresh, previous, standby, poweredOff);
+            if (weather) SyncPictureSettings();
             if (trafficDisplay != null)
             {
                 trafficDisplay.InstrumentDisplayEnabled = displayEnabled;
@@ -499,7 +571,7 @@ namespace FAA.Customization
             if (turbulenceUnavailable)
             {
                 // A fresh rain texture must not claim the turbulence channel is live.
-                source = training ? "TRAINING WX · NO TURB SCAN" : "X-PLANE WX · NO TURB SCAN";
+                source = training ? "TRAINING WX · NO TURB SCAN" : "SIM WX · NO TURB SCAN";
                 sourceColor = Caution;
                 if (weatherData.RadarData.currentMode == RadarMode.TURB) message = true;
                 else detail = "WX+T · RAIN ONLY";
@@ -513,12 +585,14 @@ namespace FAA.Customization
                 DataState.DisplayOff => "DISPLAY OFF", DataState.RadarOff => "RADAR POWER OFF",
                 DataState.Standby => "STANDBY", DataState.Stale => "DATA STALE", _ => "WAITING FOR DATA"
             };
+            if (noWeatherValues && (CurrentState == DataState.Stale || CurrentState == DataState.Waiting)) headline = "NO WEATHER DATA";
             string hint = CurrentState switch
             {
                 DataState.DisplayOff => "Select DISPLAY ON above to restore",
                 DataState.RadarOff => "X-Plane reports transmitter off",
                 DataState.Standby => "Select a weather mode to resume",
-                _ => training ? "Synthetic cells, not X-Plane weather" : "Do not use for guidance"
+                _ => training ? "Synthetic cells, not X-Plane weather"
+                    : noWeatherValues ? "X-Plane sends no weather values" : "Do not use for guidance"
             };
             Color headlineColor = CurrentState == DataState.Stale || CurrentState == DataState.Waiting ? Caution : Text;
             if (turbulenceUnavailable && weatherData.RadarData.currentMode == RadarMode.TURB)
@@ -533,7 +607,39 @@ namespace FAA.Customization
             float headlineFont = EstimateTextWidth(headline, MessageFont) > _message.rectTransform.rect.width ? FaaRadarVisualStyle.MinimumFont : MessageFont;
             if (!Mathf.Approximately(_message.fontSize, headlineFont)) _message.fontSize = headlineFont;
             SetText(_messageHint, hint);
+            if (weather) RefreshProvenance(training, procedural, weatherValues, chromeWidth);
             SuppressLegacyReadouts();
+        }
+
+        /// <summary>Second weather footer row: the synthesized/real split, refreshed only when its inputs change.</summary>
+        private void RefreshProvenance(bool training, bool procedural, System.Collections.Generic.IDictionary<string, float> weatherValues, float chromeWidth)
+        {
+            if (_provenance == null || !showWeatherProvenance) return;
+            bool hasPrecipitation = FaaWeatherConformalMath.TryReadPrecipitation(weatherValues, out float ratio);
+            int key = (training ? 1 : 0) | (procedural ? 2 : 0) | (hasPrecipitation ? 4 + 8 * Mathf.RoundToInt(ratio * 100f) : 0);
+            key = key * 4096 + Mathf.RoundToInt(chromeWidth);
+            if (key != _shownPrecipitation)
+            {
+                _shownPrecipitation = key;
+                var parts = new string[2];
+                int count = ProvenanceParts(parts, training, procedural, hasPrecipitation, Mathf.RoundToInt(ratio * 100f));
+                _provenanceText = ComposeFooter(parts, count, chromeWidth - 2f * FooterPad, DetailFont);
+            }
+            SetText(_provenance, _provenanceText);
+            SetColor(_provenance, training ? Caution : Muted);
+        }
+
+        /// <summary>
+        /// The picture is drawn at the provider's range and gain while the rings are labelled from the radar data: keep them equal
+        /// (voice control and other callers change only the data), so a return always sits on the ring its range belongs to.
+        /// </summary>
+        private void SyncPictureSettings()
+        {
+            if (!Application.isPlaying || _weatherProvider == null || weatherData == null) return;
+            var data = weatherData.RadarData;
+            if (!Mathf.Approximately(_weatherProvider.RangeNM, Mathf.Clamp(data.currentRange, 5f, 320f))) _weatherProvider.SetRange(data.currentRange);
+            if (!Mathf.Approximately(_weatherProvider.GainDB, Mathf.Clamp(data.gainOffset, -8f, 8f))) _weatherProvider.SetGain(data.gainOffset);
+            if (!Mathf.Approximately(_weatherProvider.TiltDegrees, Mathf.Clamp(data.tiltAngle, -15f, 15f))) _weatherProvider.SetTilt(data.tiltAngle);
         }
 
         /// <summary>Composes footer parts only when one of them (cached strings, compared by reference) or the width changed.</summary>
