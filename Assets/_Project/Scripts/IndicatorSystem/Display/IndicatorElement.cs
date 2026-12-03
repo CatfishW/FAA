@@ -301,7 +301,7 @@ namespace IndicatorSystem.Display
                 rectTransform.anchoredPosition = _currentPosition;
                 rectTransform.localRotation = Quaternion.identity;
                 rectTransform.localScale = Vector3.one * settings.globalScale;
-                _pilotCue.Present(data);
+                _pilotCue.PresentWithSettings(data, settings);
                 _pilotCueAge += Time.unscaledDeltaTime;
                 float alpha = _opacityOverride ? _baseOpacity : settings.globalOpacity;
                 if (!_opacityOverride && settings.useProximityOpacity && data.DistanceNM <= settings.nearbyDistanceThresholdNM)
@@ -593,6 +593,8 @@ namespace IndicatorSystem.Display
                 uiCamera = canvas.worldCamera != null ? canvas.worldCamera : Camera.main;
             }
 
+            if(canvas!=null&&canvas.renderMode==RenderMode.WorldSpace&&uiCamera!=null&&
+                IndicatorCanvasProjection.TryScreenToLocal(parentRect,screenPosition,uiCamera,out Vector2 precise))return precise;
             if (RectTransformUtility.ScreenPointToLocalPointInRectangle(
                     parentRect,
                     screenPosition,
@@ -1133,7 +1135,7 @@ namespace IndicatorSystem.Display
             );
             
             // Get positions in world space
-            Vector3 aircraftPos = data.WorldPosition;
+            Vector3 aircraftPos = AircraftControl.Camera.AircraftViewRenderSpace.DataToRenderPoint(cam, data.WorldPosition);
             Vector3 forwardPoint = aircraftPos + worldDirection * 100f; // Point 100 units ahead
             
             // Project both points to screen space
@@ -1212,7 +1214,8 @@ namespace IndicatorSystem.Display
                 return new Vector3(0, 0, screenRotationZ);
             
             // Get direction from camera to aircraft
-            Vector3 toAircraft = (data.WorldPosition - cam.transform.position).normalized;
+            Vector3 renderPosition = AircraftControl.Camera.AircraftViewRenderSpace.DataToRenderPoint(cam, data.WorldPosition);
+            Vector3 toAircraft = (renderPosition - cam.transform.position).normalized;
             
             // Get aircraft heading direction in world space (horizontal plane)
             float headingRad = data.Heading * Mathf.Deg2Rad;
@@ -1240,9 +1243,9 @@ namespace IndicatorSystem.Display
             
             // Calculate vertical view angle (are we above or below the aircraft?)
             // Positive = we're above looking down, Negative = we're below looking up
-            float heightDiff = cam.transform.position.y - data.WorldPosition.y;
+            float heightDiff = cam.transform.position.y - renderPosition.y;
             float horizontalDist = Vector3.Distance(
-                new Vector3(data.WorldPosition.x, 0, data.WorldPosition.z),
+                new Vector3(renderPosition.x, 0, renderPosition.z),
                 new Vector3(cam.transform.position.x, 0, cam.transform.position.z)
             );
             float verticalAngle = Mathf.Atan2(heightDiff, Mathf.Max(horizontalDist, 1f)) * Mathf.Rad2Deg;
@@ -1265,7 +1268,7 @@ namespace IndicatorSystem.Display
         private void UpdateNavigationLights(IndicatorData data, IndicatorSettings settings, bool isOffScreen)
         {
             // Only show nav lights for traffic indicators when on-screen
-            bool showLights = settings.showNavigationLights && 
+            bool showLights = settings.showNavigationLights && data.HasHeading &&
                               data.Type == IndicatorType.Traffic && 
                               !isOffScreen;
             
@@ -1298,15 +1301,14 @@ namespace IndicatorSystem.Display
             );
             
             // Calculate relative direction: is aircraft coming toward us or going away?
-            Vector3 toAircraft = data.WorldPosition - cam.transform.position;
+            Vector3 toAircraft = AircraftControl.Camera.AircraftViewRenderSpace.DataToRenderPoint(cam, data.WorldPosition) - cam.transform.position;
             toAircraft.y = 0; // Ignore vertical for this calculation
             toAircraft.Normalize();
             
             // Dot product tells us if aircraft is moving toward us or away
             float dotProduct = Vector3.Dot(worldDirection, toAircraft);
-            // dotProduct > 0 = aircraft heading toward us (approaching)
-            // dotProduct < 0 = aircraft heading away from us (receding)
-            bool isApproaching = dotProduct > 0;
+            // Camera-to-target aligns with target-forward when it is receding.
+            bool isApproaching = dotProduct < 0;
             
             // Cross product tells us which side of the aircraft we're viewing
             float crossY = worldDirection.x * toAircraft.z - worldDirection.z * toAircraft.x;
@@ -1636,6 +1638,7 @@ namespace IndicatorSystem.Display
             // Create root object
             GameObject root = new GameObject("Indicator");
             root.transform.SetParent(parent, false);
+            if (parent != null) root.layer = parent.gameObject.layer;
             
             RectTransform rt = root.AddComponent<RectTransform>();
             rt.sizeDelta = new Vector2(120, 100);
@@ -1703,6 +1706,7 @@ namespace IndicatorSystem.Display
             altText.color = Color.white;
             element.altitudeText = altText;
             
+            foreach (Transform child in root.GetComponentsInChildren<Transform>(true)) child.gameObject.layer = root.layer;
             element.Initialize();
             element.SetVisible(false);
             

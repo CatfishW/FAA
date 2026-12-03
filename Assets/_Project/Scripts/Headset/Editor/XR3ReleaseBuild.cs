@@ -95,7 +95,7 @@ namespace FAA.Headset.Editor
                     scenes = new[] { MainScene },
                     locationPathName = output,
                     target = target,
-                    options = BuildOptions.CompressWithLz4,
+                    options = BuildOptions.CompressWithLz4 | BuildOptions.CleanBuildCache,
                 });
                 var summary = report.summary;
                 var package = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(Varjo.XR.VarjoLoader).Assembly);
@@ -160,6 +160,8 @@ namespace FAA.Headset.Editor
             if (!XR3ReleaseBuild.IsBuildingXR3 || report == null ||
                 report.summary.platform != BuildTarget.StandaloneWindows64) return;
 
+            ValidateScriptAssets(scene);
+
             foreach (GameObject root in scene.GetRootGameObjects())
             {
                 // XRI 3.x's XRInteractionSimulator is not an XRDeviceSimulator
@@ -199,6 +201,24 @@ namespace FAA.Headset.Editor
                     throw new BuildFailedException("A desktop XR simulator remains in the native XR-3 scene.");
             }
             Debug.Log("[FAA XR3 BUILD] Native-only scene prepared: " + scene.path);
+        }
+
+        private static void ValidateScriptAssets(Scene scene)
+        {
+            foreach (GameObject root in scene.GetRootGameObjects())
+            foreach (MonoBehaviour component in root.GetComponentsInChildren<MonoBehaviour>(true))
+            {
+                if (component == null) continue;
+                MonoScript script = MonoScript.FromMonoBehaviour(component);
+                // A scene-embedded MonoScript can work in Editor but lose its
+                // serialized fields in the player, crashing level0 on load.
+                if (script == null || !EditorUtility.IsPersistent(script) ||
+                    script.GetClass() != component.GetType())
+                    throw new BuildFailedException(
+                        "Scene component " + component.GetType().FullName + " on " + component.name +
+                        " has no persistent matching MonoScript asset. Put the component in a matching " +
+                        ".cs file and rebind its m_Script before building: " + scene.path);
+            }
         }
     }
 }

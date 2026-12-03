@@ -11,7 +11,8 @@ namespace FAA.Customization
 {
     /// <summary>
     /// Pilot-owned cockpit UI layout. Radar canvases use seat/aircraft space; only non-conformal
-    /// modules have a size multiplier. Never changes projection, FOV, IPD, flight data or conformal cues.
+    /// modules have a size multiplier. Never changes projection, IPD, flight data or conformal cues. The camera FOV changes only
+    /// during a desktop side-panel inspection (legibility zoom, never in XR) and is restored exactly when the view returns forward.
     /// </summary>
     [DefaultExecutionOrder(12500), DisallowMultipleComponent]
     public sealed partial class FaaSpatialWorkspace : MonoBehaviour
@@ -48,6 +49,7 @@ namespace FAA.Customization
         private UnityEngine.InputSystem.XR.TrackedPoseDriver trackedView;
         private AircraftCameraController desktopView;
         private readonly FaaTrackedSeatReference trackedSeat = new();
+        private int nativeSeatCalibrationVersion = -1;
         private bool lastNativeXr;
         private float nextUiRefresh;
 
@@ -72,10 +74,15 @@ namespace FAA.Customization
         {
             if (Current == null) Current = this;
             Application.onBeforeRender += RefreshBeforeRender;
+            FaaHudKeepOut.Register(this);
+            FAA.Headset.XR3DesktopHudPreview.DesktopCameraUnavailable-=DesktopSettingsCameraUnavailable;
+            FAA.Headset.XR3DesktopHudPreview.DesktopCameraUnavailable+=DesktopSettingsCameraUnavailable;
         }
         private void OnDisable()
         {
+            FAA.Headset.XR3DesktopHudPreview.DesktopCameraUnavailable-=DesktopSettingsCameraUnavailable;
             Application.onBeforeRender -= RefreshBeforeRender;
+            FaaHudKeepOut.Unregister(this);
             CancelManipulation();
             if (gestures != null) gestures.enabled = false;
             SaveNow();
@@ -124,6 +131,7 @@ namespace FAA.Customization
             lastNativeXr = NativeXr;
             if (recenterPending) { RecenterSeat(); recenterPending = false; }
             RefreshTransforms();
+            UpdateInspection(Time.unscaledDeltaTime);
             HandleKeyboard();
             if (Time.unscaledTime >= nextUiRefresh)
             {
@@ -134,10 +142,11 @@ namespace FAA.Customization
         }
 
         [BeforeRenderOrder(400)]
-        private void RefreshBeforeRender() { if (Initialized && isActiveAndEnabled) RefreshTransforms(); }
+        private void RefreshBeforeRender() { AircraftControl.Camera.RenderPhaseAudit.Mark("Workspace begin"); if (Initialized && isActiveAndEnabled) RefreshTransforms(); AircraftControl.Camera.RenderPhaseAudit.Mark("Workspace end"); }
 
         public void RefreshTransforms()
         {
+            ValidateDesktopSettingsInspection();
             if (aircraft == null || View == null || CockpitFrame == null) return;
             // Never use view.rotation here: head turns must reveal, not drag, cockpit panels.
             // Desktop aircraft-camera smoothing may intentionally lag the physical aircraft by metres.
@@ -153,7 +162,18 @@ namespace FAA.Customization
                     ? desktopView.AircraftReferenceRotation : aircraft.rotation;
                 CockpitFrame.SetPositionAndRotation(View.transform.position, reference);
             }
-            else trackedSeat.Apply(CockpitFrame);
+            else
+            {
+                // Native tracking may become valid after the workspace first binds.
+                var rig = View.GetComponent<AircraftCameraController>();
+                int calibrationVersion = rig != null ? rig.NativeXrSeatCalibrationVersion : 0;
+                if (!trackedSeat.MatchesTrackingSpace(View.transform) || nativeSeatCalibrationVersion != calibrationVersion)
+                {
+                    trackedSeat.Capture(View.transform);
+                    nativeSeatCalibrationVersion = calibrationVersion;
+                }
+                trackedSeat.Apply(CockpitFrame);
+            }
             CockpitFrame.localScale = Vector3.one;
             foreach (var panel in panels) panel.Apply(CockpitFrame, View, EditMode);
             foreach (var panel in utilityPanels) panel.Apply(CockpitFrame, View, EditMode);
@@ -162,6 +182,11 @@ namespace FAA.Customization
             if(CurrentSymbology==FaaSymbologyVersion.Digital)fixedInstrumentLayout?.Apply(View);
             UpdateControlCanvasPose();
             UpdateSelectionFrame();
+            // Desktop inspection is a temporary presentation of the original UI, never a tracked-head pose change.
+            // Apply after normal cockpit poses (including before-render refresh), so animated drawers fit as one upright group.
+            if(InspectionZoomAllowed&&InspectedPanelId!=null)
+                GetPanel(InspectedPanelId)?.ApplyDesktopInspection(View,LastInspectionFrame.ScreenRect,false,framingKeepOuts);
+            ApplyDesktopSettingsInspection();
         }
 
         private bool TryBind()
@@ -186,7 +211,9 @@ namespace FAA.Customization
             var cockpit = new GameObject("FAA Seat Reference (aircraft anchored)");
             cockpit.transform.SetParent(transform, false); CockpitFrame = cockpit.transform;
             var xr3 = FindFirstObjectByType<FAA.Headset.XR3HeadsetCompatibility>();
-            nativeDefaults = NativeXr || xr3 != null && xr3.IsCompatibilityActive;
+            nativeDefaults = FAA.Headset.XR3HeadsetCompatibility.UseNativeLayoutDefaults(NativeXr,
+                xr3 != null && xr3.IsCompatibilityActive, xr3 != null && xr3.IsNativeVarjoMode,
+                FAA.Headset.XR3HeadsetCompatibility.ExplicitSimulatorRequested);
             SpatialPanelsEnabled = true; // Laptop and headset radars both stay in protected cockpit-side space.
             profileKey = "FAA.SpatialLayout.v1." + boundScene.name + (nativeDefaults ? ".XR" : ".Desktop");
             AddRadar("weather", "XPlaneWeatherRadarCanvas", "X-Plane Weather Radar System", -55f);
@@ -205,6 +232,8 @@ namespace FAA.Customization
                 AddModule("localizer", "Course deviation", root.Find("Localizer Position Ind."));
                 AddModule("bank", "Bank / command references", root.Find("Bank Scale"));
                 AddModule("legacy-compass", "Legacy heading panel", root.Find("Heading Panel"));
+                // Runtime FMA (zone Z1): sizeable like the other text modules (never below FaaHudStyle.MinModuleScale).
+                AddModule("fma", "Flight mode annunciator", root.Find(FaaFlightModeAnnunciator.ObjectName));
                 // The Attitude branch contains the calibrated pitch ladder/boresight. It is deliberately excluded.
             }
             Canvas heading = FindCanvas("FAAHeadingTapeCanvas");
@@ -212,6 +241,7 @@ namespace FAA.Customization
             LoadProfile();
             fixedInstrumentLayout = new FaaNonConformalReflow(modules);
             BindSymbologyVersions(flight,root,heading);
+            RegisterModuleKeepOuts();
             BuildControls();
             BindLaptopCamera();
             LoadUtilityProfile();
@@ -284,7 +314,9 @@ namespace FAA.Customization
         public void Select(string id)
         {
             if (GetEntry(id) == null) return;
-            SelectedId = id; RefreshControls();
+            SelectedId = id;
+            if (GetPanel(id) != null) lastPanelId = id; else lastModuleId = id;
+            RefreshControls();
         }
         public void SetScale(string id, float scale)
         {
@@ -362,6 +394,14 @@ namespace FAA.Customization
         public void RecenterSeat()
         {
             if (View == null || aircraft == null) return;
+            var rig = View.GetComponent<AircraftCameraController>();
+            if ((NativeXr || rig != null && rig.NativeXrTrackingOrigin != null) &&
+                (rig == null || !rig.RecenterNativeXrSeat()))
+            {
+                ProfileStatus = "Seat unchanged: wear a tracked headset to recenter.";
+                RefreshControls(); return;
+            }
+            ProfileStatus = "Seat recentered.";
             CancelManipulation(); seatOffset = aircraft.InverseTransformPoint(View.transform.position);
             trackedSeat.Capture(View.transform); RefreshTransforms();
         }
@@ -404,14 +444,18 @@ namespace FAA.Customization
         {
             Keyboard keyboard = Keyboard.current; if (keyboard == null) return;
             // F8 already switches the existing HUD implementation. Do not steal it.
-            if (keyboard.f9Key.wasPressedThisFrame) ToggleMenu();
+            // F9 supplies desktop intent: the owned spectator hosts Settings without moving a tracked head.
+            if (keyboard.f9Key.wasPressedThisFrame) ToggleDesktopSettingsInspection();
             if (keyboard.f10Key.wasPressedThisFrame) RecallPanels();
-            if (keyboard.escapeKey.wasPressedThisFrame && EditMode) SetEditMode(false);
+            if (keyboard.escapeKey.wasPressedThisFrame&&!HandleSettingsEscape()&&EditMode) SetEditMode(false);
         }
         private void ReleaseBindings()
         {
+            ReleaseDesktopSettingsInspection();
+            MenuOpen=false;DisarmDataGuards();
             LaptopCamera?.StopCamera();
             CancelManipulation();
+            ReleaseModuleKeepOuts();
             ReleaseSymbologyVersions();
             foreach (var panel in panels) panel.Dispose(); panels.Clear();
             foreach(var panel in utilityPanels)panel.Dispose();utilityPanels.Clear();
@@ -423,6 +467,7 @@ namespace FAA.Customization
             CockpitFrame = null;
             DestroyControls();
             Initialized = false; EditMode = false; dirty = false;
+            ViewOffAxis = false; ApplyHudInspection();
         }
     }
 }

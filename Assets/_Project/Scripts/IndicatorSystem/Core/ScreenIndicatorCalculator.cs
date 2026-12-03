@@ -11,6 +11,47 @@ namespace IndicatorSystem.Core
         private const float NauticalMileToMeters = 1852f;
         private const float FeetToMeters = 0.3048f;
 
+        /// <summary>Per-target presentation history; it never changes the camera, head pose or projection.</summary>
+        public sealed class VisibilityHistory
+        {
+            private bool sampled, onScreen;
+            private Camera view;
+            private Rect region, viewport;
+            private string id, label;
+            private IndicatorType type;
+            private System.Type targetType;
+
+            public void Reset() { sampled = onScreen = false; view = null; id = label = null; targetType = null; }
+
+            internal bool Select(bool rawInside, Vector2 absolute, IIndicatorTarget target, Camera camera,
+                Rect physicalRegion, Rect cameraViewport, float reentryInset)
+            {
+                // Pixel-scale rounding is not a new view. Keep the original context until a real
+                // layout change crosses half a pixel; do not reset for moving camera/world poses.
+                if (view != camera || id != target.Id || label != target.Label || type != target.Type || targetType != target.GetType() ||
+                    !SameRect(region, physicalRegion) || !SameRect(viewport, cameraViewport))
+                {
+                    Reset(); view = camera; id = target.Id; label = target.Label; type = target.Type; targetType = target.GetType();
+                    region = physicalRegion; viewport = cameraViewport;
+                }
+                bool selected = rawInside;
+                if (rawInside && sampled && !onScreen)
+                {
+                    Rect usable = Rect.MinMaxRect(Mathf.Max(physicalRegion.xMin, cameraViewport.xMin), Mathf.Max(physicalRegion.yMin, cameraViewport.yMin),
+                        Mathf.Min(physicalRegion.xMax, cameraViewport.xMax), Mathf.Min(physicalRegion.yMax, cameraViewport.yMax));
+                    float band = IsFinite(reentryInset) ? Mathf.Clamp(reentryInset, 0f, Mathf.Max(0f, Mathf.Min(usable.width, usable.height)) * .1f) : 0f;
+                    selected = absolute.x >= usable.xMin + band && absolute.x <= usable.xMax - band &&
+                               absolute.y >= usable.yMin + band && absolute.y <= usable.yMax - band;
+                }
+                sampled = true;
+                onScreen = selected; // A genuinely outside/behind sample always leaves immediately.
+                return selected;
+            }
+
+            private static bool SameRect(Rect a, Rect b) => Mathf.Abs(a.xMin - b.xMin) <= .5f && Mathf.Abs(a.yMin - b.yMin) <= .5f &&
+                Mathf.Abs(a.xMax - b.xMax) <= .5f && Mathf.Abs(a.yMax - b.yMax) <= .5f;
+        }
+
         /// <summary>
         /// Calculate indicator data from a world position.
         /// </summary>
@@ -21,7 +62,25 @@ namespace IndicatorSystem.Core
         public static IndicatorData CalculateIndicator(
             IIndicatorTarget target,
             Camera camera,
-            IndicatorEdgeConfig edgeConfig)
+            IndicatorEdgeConfig edgeConfig) => CalculateIndicatorInRect(target, camera, edgeConfig, camera.pixelRect);
+
+        /// <summary>Project with the full camera, then clip/clamp cues to an absolute pixel region.</summary>
+        public static IndicatorData CalculateIndicatorInRect(
+            IIndicatorTarget target,
+            Camera camera,
+            IndicatorEdgeConfig edgeConfig,
+            Rect region) => CalculateIndicatorCore(target, camera, edgeConfig, region, null, 0f);
+
+        /// <summary>
+        /// Uses the same single projection as the stateless path. After leaving the usable frame,
+        /// reacquire its interior by a small spatial inset before replacing an edge cue with an exact target glyph.
+        /// </summary>
+        public static IndicatorData CalculateIndicatorWithVisibilityHistory(IIndicatorTarget target, Camera camera,
+            IndicatorEdgeConfig edgeConfig, Rect region, VisibilityHistory history, float reentryInset)
+            => CalculateIndicatorCore(target, camera, edgeConfig, region, history, reentryInset);
+
+        private static IndicatorData CalculateIndicatorCore(IIndicatorTarget target, Camera camera,
+            IndicatorEdgeConfig edgeConfig, Rect region, VisibilityHistory history, float reentryInset)
         {
             var data = new IndicatorData
             {
@@ -37,21 +96,66 @@ namespace IndicatorSystem.Core
                 WeatherKind = target is IWeatherIndicatorTarget weather ? weather.WeatherKind : WeatherCueKind.Return,
                 IsIllustrativeWeather = target is IWeatherIndicatorTarget source && source.IsIllustrative,
                 Heading = target.Heading,
+                ProjectionRect = region,
+                ViewRelativeRotation = Quaternion.identity,
                 IsActive = true
             };
 
+            if (target is ITrafficIndicatorKinematics traffic && target.Type == IndicatorType.Traffic)
+            {
+                data.HasHeading = traffic.HasHeading && IsFinite(target.Heading);
+                data.HasPitch = traffic.HasPitch && IsFinite(traffic.PitchDegrees) && Mathf.Abs(traffic.PitchDegrees) <= 90f;
+                data.HasRoll = traffic.HasRoll && IsFinite(traffic.RollDegrees) && Mathf.Abs(traffic.RollDegrees) <= 360f;
+                data.HasVerticalSpeed = traffic.HasVerticalSpeed && IsFinite(traffic.VerticalSpeedFpm);
+                data.PitchDegrees = data.HasPitch ? traffic.PitchDegrees : 0f;
+                data.RollDegrees = data.HasRoll ? traffic.RollDegrees : 0f;
+                data.VerticalSpeedFpm = data.HasVerticalSpeed ? traffic.VerticalSpeedFpm : 0f;
+                Vector3 sight = AircraftControl.Camera.AircraftViewRenderSpace.DataToRenderPoint(camera, target.WorldPosition) - camera.transform.position;
+                // Keep reported field validity distinct from view-pose validity:
+                // a coincident/invalid sight line cannot define observer axes.
+                if (data.HasHeading && data.HasPitch && data.HasRoll) data.ViewRelativeRotation = new Quaternion();
+                if (data.HasHeading && IsFinite(sight.x) && IsFinite(sight.y) && IsFinite(sight.z) && sight.sqrMagnitude > 0.0001f)
+                {
+                    float sightHeading = Mathf.Atan2(sight.x, sight.z) * Mathf.Rad2Deg;
+                    data.RelativeHeadingDegrees = Mathf.DeltaAngle(sightHeading, target.Heading);
+                    if (data.HasPitch && data.HasRoll)
+                    {
+                        Vector3 up = camera.transform.up;
+                        if (Mathf.Abs(Vector3.Dot(sight.normalized, up)) > 0.999f) up = camera.transform.forward;
+                        Quaternion basis = Quaternion.LookRotation(sight, up);
+                        Quaternion body = Quaternion.Euler(-data.PitchDegrees, target.Heading, -data.RollDegrees);
+                        data.ViewRelativeRotation = Quaternion.Inverse(basis) * body;
+                    }
+                }
+            }
+
             // Check distance limit
-            if (!IsFinite(target.DistanceNM) || target.DistanceNM < 0f ||
+            if (!IsFinite(region.x) || !IsFinite(region.y) || !IsFinite(region.width) || !IsFinite(region.height) ||
+                region.width <= 0f || region.height <= 0f ||
+                !IsFinite(target.DistanceNM) || target.DistanceNM < 0f ||
                 !IsFinite(target.WorldPosition.x) || !IsFinite(target.WorldPosition.y) ||
                 !IsFinite(target.WorldPosition.z) || target.DistanceNM > edgeConfig.MaxDisplayDistance)
             {
+                history?.Reset();
                 data.Visibility = IndicatorVisibility.OutOfRange;
                 data.IsActive = false;
                 return data;
             }
 
             // Get viewport position (0-1 range)
-            Vector3 viewportPos = camera.WorldToViewportPoint(target.WorldPosition);
+            Rect viewport = camera.pixelRect;
+            if (history != null && (!IsFinite(viewport.x) || !IsFinite(viewport.y) || !IsFinite(viewport.width) || !IsFinite(viewport.height) || viewport.width <= 0f || viewport.height <= 0f))
+            {
+                history.Reset(); data.Visibility = IndicatorVisibility.OutOfRange; data.IsActive = false;
+                return data;
+            }
+            Vector3 renderPosition = AircraftControl.Camera.AircraftViewRenderSpace.DataToRenderPoint(camera, target.WorldPosition);
+            Vector3 viewportPos = camera.WorldToViewportPoint(renderPosition);
+            if (history != null && (!IsFinite(viewportPos.x) || !IsFinite(viewportPos.y) || !IsFinite(viewportPos.z) || viewportPos.z == 0f))
+            {
+                history.Reset(); data.Visibility = IndicatorVisibility.OutOfRange; data.IsActive = false;
+                return data;
+            }
             
             // Check if behind camera
             if (viewportPos.z < 0)
@@ -62,29 +166,32 @@ namespace IndicatorSystem.Core
                 viewportPos.y = 1f - viewportPos.y;
             }
 
-            // Convert to screen space
-            Rect viewport = camera.pixelRect;
-            float screenWidth = viewport.width;
-            float screenHeight = viewport.height;
-            Vector2 screenPos = new Vector2(
-                viewportPos.x * screenWidth,
-                viewportPos.y * screenHeight
-            );
+            // Camera projection stays in the actual eye/spectator pixel rect.
+            // The HUD region affects clipping and arrow anchors, never projection.
+            float screenWidth = region.width;
+            float screenHeight = region.height;
+            Vector2 absolute = new Vector2(viewport.x + viewportPos.x * viewport.width,
+                viewport.y + viewportPos.y * viewport.height);
+            Vector2 screenPos = absolute - region.position;
 
             // Visibility describes the actual camera frustum, not our UI inset.
             // Padding only locates off-screen arrows; a visible edge target
             // must keep its exact projection instead of becoming a false arrow.
             float padding = Mathf.Clamp(edgeConfig.EdgePadding, 0f, Mathf.Min(screenWidth, screenHeight) * 0.45f);
             bool isOnScreen = viewportPos.z > 0 &&
+                              viewportPos.x >= 0f && viewportPos.x <= 1f &&
+                              viewportPos.y >= 0f && viewportPos.y <= 1f &&
                               screenPos.x >= 0f &&
                               screenPos.x <= screenWidth &&
                               screenPos.y >= 0f &&
                               screenPos.y <= screenHeight;
 
+            if (history != null) isOnScreen = history.Select(isOnScreen, absolute, target, camera, region, viewport, reentryInset);
+
             if (isOnScreen)
             {
                 data.Visibility = IndicatorVisibility.OnScreen;
-                data.ScreenPosition = screenPos + viewport.position;
+                data.ScreenPosition = absolute;
                 data.ArrowRotation = 0f;
             }
             else
@@ -96,10 +203,16 @@ namespace IndicatorSystem.Core
                 Vector2 screenCenter = new Vector2(screenWidth / 2f, screenHeight / 2f);
                 // Directly behind projects onto the screen centre. Give it an
                 // explicit aft cue at the bottom edge, never an on-screen target.
-                if ((screenPos - screenCenter).sqrMagnitude < 0.001f)
+                // Calibrated asymmetric XR projections need not put the eye's
+                // physical forward/back axis at viewport (0.5,0.5).
+                Vector3 viewDirection = camera.transform.InverseTransformPoint(renderPosition);
+                bool directlyBehind = viewDirection.z < 0f &&
+                    viewDirection.x * viewDirection.x + viewDirection.y * viewDirection.y <=
+                    viewDirection.z * viewDirection.z * 0.000001f;
+                if (directlyBehind || (screenPos - screenCenter).sqrMagnitude < 0.001f)
                     screenPos = screenCenter + Vector2.down * screenHeight;
                 Vector2 clampedPos = ClampToScreenEdge(screenPos, screenWidth, screenHeight, padding);
-                data.ScreenPosition = clampedPos + viewport.position;
+                data.ScreenPosition = clampedPos + region.position;
                 
                 // Calculate arrow rotation pointing toward target
                 Vector2 direction = (screenPos - screenCenter).normalized;

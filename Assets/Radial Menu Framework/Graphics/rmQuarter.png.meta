@@ -8,7 +8,10 @@ AssetOrigin:
   assetPath: Assets/Radial Menu Framework/Graphics/rmQuarter.png
   uploadId: 91175
 TextureImporter:
-  internalIDToNameTable: []
+  internalIDToNameTable:
+  - first:
+      213: 8374904582556061696
+    second: rmQuarter_0
   externalObjects: {}
   serializedVersion: 13
   mipmaps:
@@ -115,7 +118,29 @@ TextureImporter:
     forceMaximumCompressionQuality_BC6H_BC7: 0
   spriteSheet:
     serializedVersion: 2
-    sprites: []
+    sprites:
+    - serializedVersion: 2
+      name: rmQuarter_0
+      rect:
+        serializedVersion: 2
+        x: 0
+        y: 0
+        width: 512
+        height: 512
+      alignment: 0
+      pivot: {x: 0, y: 0}
+      border: {x: 0, y: 0, z: 0, w: 0}
+      customData: 
+      outline: []
+      physicsShape: []
+      tessellationDetail: -1
+      bones: []
+      spriteID: 0009b0f7853a93470800000000000000
+      internalID: 8374904582556061696
+      vertices: []
+      indices: 
+      edges: []
+      weights: []
     outline: []
     customData: 
     physicsShape: []

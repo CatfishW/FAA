@@ -9,6 +9,8 @@ namespace FAA.Customization
         {
             matrix = Matrix4x4.identity;
             if (child == null || ancestor == null) return false;
+            if (child == ancestor) return true;
+            if (AircraftControl.Camera.AircraftViewRenderSpace.TryGetNearLocalMatrix(child, ancestor, out matrix)) return true;
             for (int depth = 0; child != null && depth < 128; depth++, child = child.parent)
             {
                 if (child == ancestor) return true;

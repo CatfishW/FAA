@@ -18,198 +18,6 @@ namespace FAA.Customization
         Precipitation
     }
 
-    [RequireComponent(typeof(CanvasRenderer))]
-    [AddComponentMenu("FAA/Customization/Weather Metric Icon")]
-    public sealed class WeatherMetricIconGraphic : MaskableGraphic
-    {
-        [SerializeField] private WeatherMetricIconKind iconKind;
-
-        public WeatherMetricIconKind IconKind
-        {
-            get => iconKind;
-            set
-            {
-                if (iconKind == value)
-                {
-                    return;
-                }
-
-                iconKind = value;
-                SetVerticesDirty();
-            }
-        }
-
-        protected override void OnPopulateMesh(VertexHelper vertexHelper)
-        {
-            vertexHelper.Clear();
-            Rect rect = rectTransform.rect;
-            float size = Mathf.Max(1f, Mathf.Min(rect.width, rect.height));
-            float unit = size / 24f;
-            float stroke = Mathf.Max(1.15f, unit * 1.65f);
-            Vector2 center = rect.center;
-            Color32 tint = color;
-
-            switch (iconKind)
-            {
-                case WeatherMetricIconKind.Temperature:
-                    DrawTemperature(vertexHelper, center, unit, stroke, tint);
-                    break;
-                case WeatherMetricIconKind.Wind:
-                    DrawWind(vertexHelper, center, unit, stroke, tint);
-                    break;
-                case WeatherMetricIconKind.Visibility:
-                    DrawVisibility(vertexHelper, center, unit, stroke, tint);
-                    break;
-                case WeatherMetricIconKind.Pressure:
-                    DrawPressure(vertexHelper, center, unit, stroke, tint);
-                    break;
-                case WeatherMetricIconKind.Precipitation:
-                    DrawPrecipitation(vertexHelper, center, unit, stroke, tint);
-                    break;
-            }
-        }
-
-        private static void DrawTemperature(VertexHelper vh, Vector2 center, float unit, float stroke, Color32 tint)
-        {
-            Vector2 bulbCenter = center + Vector2.down * unit * 5f;
-            AddLine(vh, bulbCenter + Vector2.up * unit, center + Vector2.up * unit * 7f, stroke * 1.8f, tint);
-            AddCircle(vh, bulbCenter, unit * 3.2f, 18, tint, true, stroke);
-            AddArc(vh, center + Vector2.up * unit * 2f, unit * 3.1f, -88f, 88f, 10, stroke, tint);
-            AddLine(vh, center + new Vector2(unit * 2.5f, unit * 7f), center + new Vector2(unit * 5f, unit * 7f), stroke, tint);
-        }
-
-        private static void DrawWind(VertexHelper vh, Vector2 center, float unit, float stroke, Color32 tint)
-        {
-            AddLine(vh, center + new Vector2(-9f, 4.5f) * unit, center + new Vector2(6.5f, 4.5f) * unit, stroke, tint);
-            AddArc(vh, center + new Vector2(6.5f, 2.3f) * unit, unit * 2.2f, 90f, 270f, 10, stroke, tint);
-            AddLine(vh, center + new Vector2(-7f, 0f) * unit, center + new Vector2(3.5f, 0f) * unit, stroke, tint);
-            AddLine(vh, center + new Vector2(-9f, -4.5f) * unit, center + new Vector2(7f, -4.5f) * unit, stroke, tint);
-            AddLine(vh, center + new Vector2(7f, -4.5f) * unit, center + new Vector2(4.2f, -1.8f) * unit, stroke, tint);
-        }
-
-        private static void DrawVisibility(VertexHelper vh, Vector2 center, float unit, float stroke, Color32 tint)
-        {
-            AddArc(vh, center, unit * 9f, 18f, 162f, 15, stroke, tint);
-            AddArc(vh, center, unit * 9f, 198f, 342f, 15, stroke, tint);
-            AddCircle(vh, center, unit * 3f, 16, tint, false, stroke);
-            AddCircle(vh, center, unit * 1.1f, 12, tint, true, stroke);
-        }
-
-        private static void DrawPressure(VertexHelper vh, Vector2 center, float unit, float stroke, Color32 tint)
-        {
-            AddCircle(vh, center, unit * 8.2f, 24, tint, false, stroke);
-            AddLine(vh, center, center + new Vector2(4.8f, 4.6f) * unit, stroke * 1.25f, tint);
-            AddCircle(vh, center, unit * 1.35f, 12, tint, true, stroke);
-            AddLine(vh, center + new Vector2(-5.2f, -5.5f) * unit, center + new Vector2(5.2f, -5.5f) * unit, stroke, tint);
-        }
-
-        private static void DrawPrecipitation(VertexHelper vh, Vector2 center, float unit, float stroke, Color32 tint)
-        {
-            Vector2 tip = center + Vector2.up * unit * 9f;
-            Vector2 left = center + new Vector2(-5.5f, -1.5f) * unit;
-            Vector2 right = center + new Vector2(5.5f, -1.5f) * unit;
-            AddTriangle(vh, tip, left, right, new Color32(tint.r, tint.g, tint.b, (byte)(tint.a * 0.52f)));
-            AddCircle(vh, center + Vector2.down * unit * 2.8f, unit * 5.5f, 20, tint, true, stroke);
-            AddLine(vh, tip, left, stroke, tint);
-            AddLine(vh, tip, right, stroke, tint);
-        }
-
-        private static void AddArc(
-            VertexHelper vh,
-            Vector2 center,
-            float radius,
-            float startDegrees,
-            float endDegrees,
-            int segments,
-            float width,
-            Color32 tint)
-        {
-            Vector2 previous = center + Direction(startDegrees) * radius;
-            for (int i = 1; i <= Mathf.Max(1, segments); i++)
-            {
-                float angle = Mathf.Lerp(startDegrees, endDegrees, i / (float)segments);
-                Vector2 next = center + Direction(angle) * radius;
-                AddLine(vh, previous, next, width, tint);
-                previous = next;
-            }
-        }
-
-        private static Vector2 Direction(float degrees)
-        {
-            float radians = degrees * Mathf.Deg2Rad;
-            return new Vector2(Mathf.Cos(radians), Mathf.Sin(radians));
-        }
-
-        private static void AddLine(VertexHelper vh, Vector2 from, Vector2 to, float width, Color32 tint)
-        {
-            Vector2 delta = to - from;
-            if (delta.sqrMagnitude < 0.0001f)
-            {
-                return;
-            }
-
-            Vector2 perpendicular = new Vector2(-delta.y, delta.x).normalized * Mathf.Max(0.5f, width) * 0.5f;
-            AddQuad(vh, from - perpendicular, from + perpendicular, to + perpendicular, to - perpendicular, tint);
-        }
-
-        private static void AddCircle(
-            VertexHelper vh,
-            Vector2 center,
-            float radius,
-            int segments,
-            Color32 tint,
-            bool filled,
-            float stroke)
-        {
-            int safeSegments = Mathf.Max(8, segments);
-            if (!filled)
-            {
-                AddArc(vh, center, radius, 0f, 360f, safeSegments, stroke, tint);
-                return;
-            }
-
-            int centerIndex = vh.currentVertCount;
-            AddVertex(vh, center, tint);
-            for (int i = 0; i <= safeSegments; i++)
-            {
-                float angle = i / (float)safeSegments * Mathf.PI * 2f;
-                AddVertex(vh, center + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * radius, tint);
-            }
-
-            for (int i = 0; i < safeSegments; i++)
-            {
-                vh.AddTriangle(centerIndex, centerIndex + i + 1, centerIndex + i + 2);
-            }
-        }
-
-        private static void AddTriangle(VertexHelper vh, Vector2 a, Vector2 b, Vector2 c, Color32 tint)
-        {
-            int start = vh.currentVertCount;
-            AddVertex(vh, a, tint);
-            AddVertex(vh, b, tint);
-            AddVertex(vh, c, tint);
-            vh.AddTriangle(start, start + 1, start + 2);
-        }
-
-        private static void AddQuad(VertexHelper vh, Vector2 a, Vector2 b, Vector2 c, Vector2 d, Color32 tint)
-        {
-            int start = vh.currentVertCount;
-            AddVertex(vh, a, tint);
-            AddVertex(vh, b, tint);
-            AddVertex(vh, c, tint);
-            AddVertex(vh, d, tint);
-            vh.AddTriangle(start, start + 1, start + 2);
-            vh.AddTriangle(start + 2, start + 3, start);
-        }
-
-        private static void AddVertex(VertexHelper vh, Vector2 position, Color32 tint)
-        {
-            UIVertex vertex = UIVertex.simpleVert;
-            vertex.position = position;
-            vertex.color = tint;
-            vh.AddVert(vertex);
-        }
-    }
 
     public struct XPlaneWeatherReadout
     {
@@ -231,9 +39,10 @@ namespace FAA.Customization
         private const float StripWidth = 240f;
         private const float HeaderHeight = 42f;
         private const float CollapsedHeight = 0f;
-        private const float ExpandedHeight = 300f;
-        private const float DetailsHeight = 242f;
-        private const float MetricHeight = 46f;
+        // Every text >= FAA minimum (15 reference units); rows grew to fit 15/18 pt labels/values.
+        public const float ExpandedHeight = 340f;
+        private const float DetailsHeight = 282f;
+        private const float MetricHeight = 54f;
         private const float StripGap = 12f;
         private const float ExpandDuration = 0.22f;
         private const float CollapseDuration = 0.16f;
@@ -429,17 +238,17 @@ namespace FAA.Customization
             button.onClick.RemoveListener(ToggleExpanded);
             button.onClick.AddListener(ToggleExpanded);
 
-            TMP_Text title = EnsureText(header.transform, "Title", "WEATHER", 13f, ValueNormal, FontStyles.Bold);
+            TMP_Text title = EnsureText(header.transform, "Title", "CONDITIONS", FaaRadarVisualStyle.MinimumFont, ValueNormal, FontStyles.Bold);
             title.rectTransform.anchorMin = Vector2.zero;
             title.rectTransform.anchorMax = Vector2.one;
             title.rectTransform.offsetMin = new Vector2(13f, 0f);
-            title.rectTransform.offsetMax = new Vector2(-102f, 0f);
+            title.rectTransform.offsetMax = new Vector2(-104f, 0f);
             title.alignment = TextAlignmentOptions.MidlineLeft;
 
-            _headerStatus = EnsureText(header.transform, "Status", "WAITING", 9.5f, LabelColor, FontStyles.Bold);
+            _headerStatus = EnsureText(header.transform, "Status", "WAITING", FaaRadarVisualStyle.MinimumFont, LabelColor, FontStyles.Bold);
             _headerStatus.rectTransform.anchorMin = new Vector2(1f, 0f);
             _headerStatus.rectTransform.anchorMax = Vector2.one;
-            _headerStatus.rectTransform.offsetMin = new Vector2(-99f, 0f);
+            _headerStatus.rectTransform.offsetMin = new Vector2(-104f, 0f);
             _headerStatus.rectTransform.offsetMax = new Vector2(-31f, 0f);
             _headerStatus.alignment = TextAlignmentOptions.MidlineRight;
 
@@ -523,13 +332,13 @@ namespace FAA.Customization
             icon.color = ValueNormal;
             icon.raycastTarget = false;
 
-            TMP_Text label = EnsureText(cell.transform, "Label", labelText, 10.5f, LabelColor, FontStyles.Bold);
+            TMP_Text label = EnsureText(cell.transform, "Label", labelText, FaaRadarVisualStyle.MinimumFont, LabelColor, FontStyles.Bold);
             label.rectTransform.anchorMin = new Vector2(0f, 0.54f);
             label.rectTransform.anchorMax = Vector2.one;
             label.rectTransform.offsetMin = new Vector2(42f, 0f);
             label.rectTransform.offsetMax = new Vector2(-6f, -1f);
 
-            TMP_Text value = EnsureText(cell.transform, "Value", "--", 17f, ValueNormal, FontStyles.Bold);
+            TMP_Text value = EnsureText(cell.transform, "Value", "--", 18f, ValueNormal, FontStyles.Bold);
             value.rectTransform.anchorMin = Vector2.zero;
             value.rectTransform.anchorMax = new Vector2(1f, 0.62f);
             value.rectTransform.offsetMin = new Vector2(42f, 1f);
@@ -568,6 +377,7 @@ namespace FAA.Customization
             {
                 ExpandedChanged?.Invoke(expanded);
             }
+            PositionToRightOfRadar();
         }
 
         private void AnimateDisclosure()
@@ -667,18 +477,85 @@ namespace FAA.Customization
             _rectTransform.anchorMax = radarRoot.anchorMax;
             float radarWidth = radarRoot.rect.width > 1f ? radarRoot.rect.width : radarRoot.sizeDelta.x;
             float radarHeight = radarRoot.rect.height > 1f ? radarRoot.rect.height : radarRoot.sizeDelta.y;
+            // Same readability scale as the radar chrome, so world-space text keeps the FAA minimum.
+            var presentation = radarRoot.GetComponent<FaaRadarPresentation>();
+            float scale = presentation != null ? presentation.ChromeScale : 1f;
+            // Dock beyond the radar's header/footer plates, which can be wider than a small root.
+            float overhang = presentation != null ? presentation.ChromeOverhang : 0f;
             Vector2 bottomLeft = CalculateRightSidePosition(
                 radarRoot.anchoredPosition,
                 new Vector2(radarWidth, radarHeight),
                 radarRoot.pivot,
-                new Vector2(StripWidth, ExpandedHeight),
-                StripGap);
+                new Vector2(StripWidth, ExpandedHeight) * scale,
+                StripGap + overhang);
             _rectTransform.pivot = new Vector2(0f, 1f);
-            _rectTransform.anchoredPosition = bottomLeft + Vector2.up * ExpandedHeight;
+            _rectTransform.anchoredPosition = bottomLeft + Vector2.up * ExpandedHeight * scale;
 
-            _rectTransform.localScale = Vector3.one;
+            _rectTransform.localScale = new Vector3(scale, scale, 1f);
             _rectTransform.localRotation = Quaternion.identity;
+            KeepConditionsClearOfRadarAndDrawer();
             _rectTransform.SetAsLastSibling();
+        }
+
+        // Conditions and the settings drawer are sibling panels. The drawer can be wider than the radar,
+        // so merely docking right of the scope lets the upper metric rows cover its gain/help controls.
+        private void KeepConditionsClearOfRadarAndDrawer()
+        {
+            Transform parent=_rectTransform.parent;
+            Rect expanded=_rectTransform.rect;
+            expanded.yMin=expanded.yMax-ExpandedHeight;
+            if(parent==null||!TryRectInParent(_rectTransform,parent,null,out Rect conditions,expanded))return;
+            if(TryRectInParent(radarRoot,parent,null,out Rect scope))
+            {
+                for(int i=0;i<2;i++)
+                {
+                    var plate=radarRoot.Find(i==0?"Radar Status Header":"Radar Status Footer") as RectTransform;
+                    if(plate==null||!plate.gameObject.activeInHierarchy||!TryRectInParent(plate,parent,null,out Rect box))continue;
+                    scope=Rect.MinMaxRect(Mathf.Min(scope.xMin,box.xMin),Mathf.Min(scope.yMin,box.yMin),
+                        Mathf.Max(scope.xMax,box.xMax),Mathf.Max(scope.yMax,box.yMax));
+                }
+                float right=scope.xMax+StripGap;
+                if(conditions.xMin<right)
+                {
+                    _rectTransform.anchoredPosition+=Vector2.right*(right-conditions.xMin);
+                    TryRectInParent(_rectTransform,parent,null,out conditions,expanded);
+                }
+            }
+            if(controlStrip==null||!controlStrip.gameObject.activeInHierarchy)return;
+            var drawer=controlStrip.GetComponent<FaaRadarConfigurationDrawer>();
+            var group=controlStrip.GetComponent<CanvasGroup>();
+            bool visible=drawer!=null?drawer.TargetVisible||drawer.Progress>.001f:group==null||group.alpha>.02f;
+            if(!visible)return;
+            // Reserve the final scale while the opening drawer is still at its smaller animation scale.
+            Vector3 scale=controlStrip.localScale;
+            scale.x=Mathf.Max(Mathf.Abs(scale.x),Mathf.Abs(_rectTransform.localScale.x));
+            scale.y=Mathf.Max(Mathf.Abs(scale.y),Mathf.Abs(_rectTransform.localScale.y));
+            if(TryRectInParent(controlStrip,parent,scale,out Rect settings)&&conditions.Overlaps(settings))
+                _rectTransform.anchoredPosition+=Vector2.down*(conditions.yMax-settings.yMin+StripGap);
+        }
+
+        // Compose local transforms rather than subtracting large world-space positions in a moving aircraft.
+        private static bool TryRectInParent(RectTransform source,Transform ancestor,Vector3? sourceScale,out Rect rect,Rect? sourceBounds=null)
+        {
+            rect=default;if(source==null||ancestor==null)return false;
+            Matrix4x4 matrix=Matrix4x4.identity;Transform cursor=source;
+            for(int depth=0;cursor!=null&&depth<128;depth++,cursor=cursor.parent)
+            {
+                if(cursor==ancestor)
+                {
+                    Vector2 minimum=new Vector2(float.PositiveInfinity,float.PositiveInfinity),maximum=-minimum;
+                    Rect bounds=sourceBounds??source.rect;
+                    for(int i=0;i<4;i++)
+                    {
+                        Vector3 point=matrix.MultiplyPoint3x4(new Vector3((i&1)==0?bounds.xMin:bounds.xMax,(i&2)==0?bounds.yMin:bounds.yMax,0f));
+                        minimum=Vector2.Min(minimum,point);maximum=Vector2.Max(maximum,point);
+                    }
+                    rect=Rect.MinMaxRect(minimum.x,minimum.y,maximum.x,maximum.y);return true;
+                }
+                Vector3 scale=cursor==source&&sourceScale.HasValue?sourceScale.Value:cursor.localScale;
+                matrix=Matrix4x4.TRS(cursor.localPosition,cursor.localRotation,scale)*matrix;
+            }
+            return false;
         }
 
         public static Vector2 CalculateRightSidePosition(

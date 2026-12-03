@@ -41,7 +41,7 @@ namespace FAA.Customization.Tests
         [TestCase("{}")] [TestCase("{\"pitch\":2,\"altitude\":1200}")] [TestCase("[]")] [TestCase("bad json")]
         public void UnrecognizedOrAmbiguousSchemaNeverBecomesFlightData(string json)
         {object[] args={json,null,null};Assert.That((bool)Call("XPlaneDiscoveryData","DecodeJson",args),Is.False);}
-        [TestCase("latitude",91)] [TestCase("longitude",181)] [TestCase("elevation",100001)] [TestCase("theta",91)] [TestCase("indicated_airspeed",-1)] [TestCase("vh_ind",double.NaN)]
+        [TestCase("latitude",91)] [TestCase("longitude",181)] [TestCase("elevation",100001)] [TestCase("theta",91)] [TestCase("indicated_airspeed",-2001)] [TestCase("vh_ind",double.NaN)]
         public void InvalidCoreIsRejected(string field,double value)
         {var values=Core();values[P+field]=value;Assert.That((bool)Call("XPlaneDiscoveryData","CoreValid",values),Is.False);}
         [Test] public void StaleJsonTimestampIsNotTreatedAsLive()

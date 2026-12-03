@@ -75,6 +75,25 @@ namespace FAA.Customization
         private Vector2 _headingHeadFixedAnchoredPosition;
         private Quaternion _headingHeadFixedLocalRotation;
         private bool _headingHeadFixedRootCaptured;
+        // True only after this controller actually projected the heading root. The heading tape places its own
+        // lane at runtime; restoring it every LateUpdate would pin it back to its first captured position.
+        private bool _headingProjected;
+        // Conformal boresight (review C3): while the rotorcraft scene layer is active, the cockpit camera is held on the airframe
+        // axis (AircraftCameraController.FlightPathBlend = 0) so the waterline stays near screen centre instead of being pushed
+        // 0.6 x (pitch - FPA) away from it. The previous value is restored when the layer is not active.
+        private AircraftCameraController _blendCamera;
+        private UnityEngine.Camera _blendCameraOwner;
+        private AircraftCameraController _blendCameraLookup;
+        private float _savedFlightPathBlend;
+        private bool _flightPathBlendHeld;
+        // The optional legacy canvas must render near the MR eye without becoming a child of
+        // the disposable native tracking origin. Preserve its original aircraft-local contract.
+        private Transform _legacyRenderAnchor, _legacyCanvasParent;
+        private Canvas _legacyRenderCanvas;
+        private AircraftCameraController _legacyRenderOwner;
+        private Vector3 _legacyLocalPosition, _legacyLocalScale;
+        private Quaternion _legacyLocalRotation;
+        private int _legacySibling;
         private static FaaConformalHudController _runtimeInstance;
 
         public HudPresentationMode PresentationMode => presentationMode;
@@ -139,20 +158,29 @@ namespace FAA.Customization
             Canvas.preWillRenderCanvases -= RefreshRenderProjection;
             Application.onBeforeRender -= RefreshRenderProjection;
             if (_rotorcraftLayer != null) _rotorcraftLayer.enabled = false;
+            HoldBoresightView(false);
             RestoreHeadFixedRoot();
+            RestoreLegacyRenderFrame();
         }
 
         // Reproject only; never integrate input or telemetry smoothing here.
         // The canvas callback also covers a pose changed during XR before-render.
-        [BeforeRenderOrder(200)]
+        [BeforeRenderOrder(300)]
         private void RefreshRenderProjection()
         {
+            AircraftControl.Camera.RenderPhaseAudit.Mark("Projection begin");
             if (isActiveAndEnabled && UsesScreenProjection && _screenHudRoot != null)
                 UpdateScreenConformalProjection();
+            else if (isActiveAndEnabled && presentationMode == HudPresentationMode.Conformal &&
+                useWorldSpaceConformalCanvas && _conformalCanvas != null && !UsesRotorcraftSceneLayer &&
+                (_legacyRenderCanvas != null || AircraftViewRenderSpace.ForCamera(projectionCamera)?.IsActive == true))
+                ConfigureConformalCanvas();
+            AircraftControl.Camera.RenderPhaseAudit.Mark("Projection end");
         }
 
         private void OnDestroy()
         {
+            RestoreLegacyRenderFrame();
             if (_runtimeInstance == this)
             {
                 _runtimeInstance = null;
@@ -164,6 +192,8 @@ namespace FAA.Customization
             if (!ResolveTargets())
             {
                 if (_rotorcraftLayer != null) _rotorcraftLayer.enabled = false;
+                HoldBoresightView(false);
+                RestoreLegacyRenderFrame();
                 return;
             }
 
@@ -210,6 +240,7 @@ namespace FAA.Customization
             Scene activeScene = SceneManager.GetActiveScene();
             if (_boundScene != activeScene)
             {
+                RestoreLegacyRenderFrame();
                 _boundScene = activeScene;
                 _screenCanvas = null;
                 _conformalCanvas = null;
@@ -218,6 +249,7 @@ namespace FAA.Customization
                 _headingHudRoot = null;
                 _headFixedRootCaptured = false;
                 _headingHeadFixedRootCaptured = false;
+                _headingProjected = false;
                 _warnedMissingCanvas = false;
             }
 
@@ -291,6 +323,7 @@ namespace FAA.Customization
             if (Application.isPlaying && useRotorcraftSceneLayer &&
                 presentationMode == HudPresentationMode.Conformal && _screenCanvas != null)
             {
+                RestoreLegacyRenderFrame();
                 // Do not rotate/translate IAS, ALT, RA, torque, NR or the heading
                 // tape with the pilot's gaze. Only the separate scene layer is projected.
                 SetCanvasVisible(_screenCanvas, true);
@@ -300,11 +333,15 @@ namespace FAA.Customization
                     _rotorcraftLayer = GetComponent<FaaRotorcraftConformalLayer>() ?? gameObject.AddComponent<FaaRotorcraftConformalLayer>();
                 _rotorcraftLayer.Bind(projectionCamera, aircraftTransform, _screenCanvas);
                 _rotorcraftLayer.enabled = true;
+                HoldBoresightView(true);
                 return;
             }
             if (_rotorcraftLayer != null) _rotorcraftLayer.enabled = false;
+            HoldBoresightView(false);
             bool useWorldSpace = presentationMode == HudPresentationMode.Conformal &&
                                  useWorldSpaceConformalCanvas && _conformalCanvas != null;
+
+            if (!useWorldSpace) RestoreLegacyRenderFrame();
 
             SetCanvasVisible(_screenCanvas, !useWorldSpace);
             SetCanvasVisible(_conformalCanvas, useWorldSpace);
@@ -377,15 +414,21 @@ namespace FAA.Customization
                 // Never freeze a visible reference in the last forward position
                 // while looking behind. Leave independently controlled UI alone.
                 MoveOutsideView(_screenCanvas, _screenHudRoot, _headFixedAnchoredPosition);
-                if (projectHeadingTape)
+                if (projectHeadingTape && _headingCanvas != null && _headingHudRoot != null)
+                {
                     MoveOutsideView(_headingCanvas, _headingHudRoot, _headingHeadFixedAnchoredPosition);
+                    _headingProjected = true;
+                }
                 return;
             }
             ProjectRoot(_screenCanvas, _screenHudRoot, _headFixedAnchoredPosition, _headFixedLocalRotation,
                 screenPoint, screenUp);
-            if (projectHeadingTape)
+            if (projectHeadingTape && _headingCanvas != null && _headingHudRoot != null)
+            {
                 ProjectRoot(_headingCanvas, _headingHudRoot, _headingHeadFixedAnchoredPosition,
                     _headingHeadFixedLocalRotation, screenPoint, screenUp);
+                _headingProjected = true;
+            }
         }
 
         public static bool TryProjectReference(UnityEngine.Camera camera, Quaternion reference,
@@ -451,11 +494,44 @@ namespace FAA.Customization
                 _screenHudRoot.anchoredPosition = _headFixedAnchoredPosition;
                 _screenHudRoot.localRotation = _headFixedLocalRotation;
             }
-            if (_headingHeadFixedRootCaptured && _headingHudRoot != null)
+            if (_headingProjected && _headingHeadFixedRootCaptured && _headingHudRoot != null)
             {
                 _headingHudRoot.anchoredPosition = _headingHeadFixedAnchoredPosition;
                 _headingHudRoot.localRotation = _headingHeadFixedLocalRotation;
             }
+            _headingProjected = false;
+        }
+
+        /// <summary>
+        /// Holds the cockpit camera on the airframe boresight while the rotorcraft scene layer is active (FlightPathBlend = 0) and
+        /// restores the value it replaced when the layer is not active, the camera changes, or this controller is disabled. The value
+        /// is written only on those transitions, never every frame.
+        /// </summary>
+        private void HoldBoresightView(bool hold)
+        {
+            AircraftCameraController target = null;
+            if (hold && projectionCamera != null)
+            {
+                if (_blendCameraOwner != projectionCamera)
+                {
+                    _blendCameraOwner = projectionCamera;
+                    _blendCameraLookup = projectionCamera.GetComponent<AircraftCameraController>();
+                }
+                target = _blendCameraLookup;
+            }
+
+            if (_flightPathBlendHeld && (!hold || _blendCamera != target))
+            {
+                if (_blendCamera != null) _blendCamera.FlightPathBlend = _savedFlightPathBlend;
+                _blendCamera = null;
+                _flightPathBlendHeld = false;
+            }
+
+            if (!hold || target == null || _flightPathBlendHeld) return;
+            _blendCamera = target;
+            _savedFlightPathBlend = target.FlightPathBlend;
+            target.FlightPathBlend = 0f;
+            _flightPathBlendHeld = true;
         }
 
         private static Vector2 GetReferenceResolution(Canvas canvas)
@@ -478,11 +554,41 @@ namespace FAA.Customization
             }
 
             Transform canvasTransform = _conformalCanvas.transform;
-            if (aircraftTransform != null && canvasTransform.parent != aircraftTransform)
+            var renderSpace = AircraftViewRenderSpace.ForCamera(projectionCamera);
+            bool nearRender = renderSpace != null && renderSpace.IsActive;
+            if (_legacyRenderCanvas != null && (!nearRender || _legacyRenderCanvas != _conformalCanvas ||
+                _legacyRenderOwner != renderSpace.Owner || _legacyCanvasParent != aircraftTransform))
+                RestoreLegacyRenderFrame();
+            if (_legacyRenderCanvas == null && aircraftTransform != null && canvasTransform.parent != aircraftTransform)
             {
                 // Preserve the authored local placement when repairing an old
                 // scene whose duplicate canvas was detached from the aircraft.
                 canvasTransform.SetParent(aircraftTransform, false);
+            }
+
+            if (nearRender)
+            {
+                if (_legacyRenderCanvas == null)
+                {
+                    _legacyRenderCanvas = _conformalCanvas;
+                    _legacyCanvasParent = canvasTransform.parent;
+                    _legacyLocalPosition = canvasTransform.localPosition;
+                    _legacyLocalRotation = canvasTransform.localRotation;
+                    _legacyLocalScale = canvasTransform.localScale;
+                    _legacySibling = canvasTransform.GetSiblingIndex();
+                    _legacyRenderOwner = renderSpace.Owner;
+                    _legacyRenderOwner.NativeRenderSpaceChanged += LegacyRenderSpaceChanged;
+                    _legacyRenderAnchor = new GameObject("FAA legacy conformal near render frame").transform;
+                    canvasTransform.SetParent(_legacyRenderAnchor, false);
+                    canvasTransform.SetLocalPositionAndRotation(_legacyLocalPosition, _legacyLocalRotation);
+                    canvasTransform.localScale = _legacyLocalScale;
+                }
+                // Copy only the original parent's linear pose and translated origin. The saved
+                // canvas local pose stays small; a tracking-origin teardown cannot destroy it.
+                _legacyRenderAnchor.SetPositionAndRotation(
+                    renderSpace.DataToRenderPoint(_legacyCanvasParent != null ? _legacyCanvasParent.position : Vector3.zero),
+                    _legacyCanvasParent != null ? _legacyCanvasParent.rotation : Quaternion.identity);
+                _legacyRenderAnchor.localScale = _legacyCanvasParent != null ? _legacyCanvasParent.lossyScale : Vector3.one;
             }
 
             if (aircraftTransform != null && alignToAircraftReference)
@@ -502,7 +608,8 @@ namespace FAA.Customization
                 // mode. It is derived from aircraft attitude, not camera
                 // look-offset, so a side-window scan cannot drag the HUD.
                 canvasTransform.SetPositionAndRotation(
-                    aircraftTransform.position + aircraftReference * (Vector3.forward * Mathf.Max(1f, conformalDistance)),
+                    (nearRender ? renderSpace.DataToRenderPoint(aircraftTransform.position) : aircraftTransform.position) +
+                    aircraftReference * (Vector3.forward * Mathf.Max(1f, conformalDistance)),
                     aircraftReference);
             }
 
@@ -546,6 +653,39 @@ namespace FAA.Customization
             {
                 scaler.enabled = true;
             }
+        }
+
+        private void LegacyRenderSpaceChanged(bool active)
+        {
+            if (active) return;
+            RestoreLegacyRenderFrame();
+            // A release may precede this controller's next LateUpdate. Restore the current
+            // aircraft-relative plane immediately while its normal legacy mode still owns it.
+            if (isActiveAndEnabled && presentationMode == HudPresentationMode.Conformal &&
+                useWorldSpaceConformalCanvas && _conformalCanvas != null && !UsesRotorcraftSceneLayer)
+                ConfigureConformalCanvas();
+        }
+
+        private void RestoreLegacyRenderFrame()
+        {
+            if (!ReferenceEquals(_legacyRenderOwner, null))
+                _legacyRenderOwner.NativeRenderSpaceChanged -= LegacyRenderSpaceChanged;
+            if (_legacyRenderCanvas != null)
+            {
+                var target = _legacyRenderCanvas.transform;
+                target.SetParent(_legacyCanvasParent, false);
+                target.SetLocalPositionAndRotation(_legacyLocalPosition, _legacyLocalRotation);
+                target.localScale = _legacyLocalScale;
+                target.SetSiblingIndex(_legacySibling);
+            }
+            if (_legacyRenderAnchor != null)
+            {
+                if (Application.isPlaying) Destroy(_legacyRenderAnchor.gameObject);
+                else DestroyImmediate(_legacyRenderAnchor.gameObject);
+            }
+            _legacyRenderAnchor = _legacyCanvasParent = null;
+            _legacyRenderCanvas = null;
+            _legacyRenderOwner = null;
         }
 
         private static void SetCanvasVisible(Canvas canvas, bool visible)

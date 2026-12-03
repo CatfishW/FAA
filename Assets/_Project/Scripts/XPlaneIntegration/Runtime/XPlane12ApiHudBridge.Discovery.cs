@@ -43,7 +43,12 @@ namespace FAA.XPlaneIntegration.Runtime
         {
             if(!discoveryDriven)return;
             LastPacketAgeSeconds=(float)Math.Max(0,XPlaneDiscoveryData.Now-discoveryLastReceived);
-            if(LastPacketAgeSeconds>1){IsFeedHealthy=false;LastError="Selected source is stale; waiting for fresh data or fallback.";}
+            if(LastPacketAgeSeconds>1)
+            {
+                LastError="Selected source is stale; waiting for fresh data or fallback.";
+                // Use the same transition path as snapshots, so a brief loss and its recovery remain auditable.
+                SetHealthy(false);
+            }
         }
         private void ClearDiscoveryState()
         {

@@ -13,6 +13,7 @@ namespace FAA.Customization
         private Vector3 neutralPosition;
         private Quaternion neutralRotation = Quaternion.identity;
         private bool captured;
+        public bool MatchesTrackingSpace(Transform head) => captured && head != null && stage == head.parent;
         public void Capture(Transform head)
         {
             if (head == null) return;

@@ -24,7 +24,7 @@ namespace FAA.XPlaneIntegration.Runtime
             foreach(string name in new[]{"X-Plane","X-Plane-x86_64"})
             {
                 Process[] processes;
-                try{processes=Process.GetProcessesByName(name);}catch(Exception){continue;}
+                try{processes=Process.GetProcessesByName(name);}catch(Exception e) when(e is System.ComponentModel.Win32Exception||e is InvalidOperationException||e is NotSupportedException){continue;}
                 foreach(var process in processes.Take(8))using(process)
                 {
                     result.RunningProcesses++;
